@@ -24,6 +24,15 @@ Mendifold preserves the original file. It cannot fill arbitrary holes or guarant
 
 [Download for macOS, Windows or Linux](https://github.com/Fi5t/mendifold/releases) · [System requirements and checksums](docs/releasing.md#downloads)
 
+## First launch on macOS
+
+Mendifold releases aren't notarized by Apple, so Gatekeeper may block the first launch. If you trust the download, open Terminal in the folder where you extracted it. Run the matching command to clear quarantine.
+
+- **Desktop** — `xattr -cr Mendifold.app`
+- **CLI** — `xattr -cr mendifold`
+
+For the desktop app, you can also try opening it once, then choose [**System Settings → Privacy & Security → Open Anyway**](https://support.apple.com/en-us/102445#openanyway).
+
 ## CLI
 
 The standalone CLI uses the same repair engine as the desktop app. Download it or use Go 1.25+ and run `make cli` to build it in `build/bin/cli/`. The examples assume `mendifold` is on your `PATH`.
