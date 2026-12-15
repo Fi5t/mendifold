@@ -57,6 +57,15 @@ Review changes to `go.mod`, `go.sum`, the frontend manifests and lockfile, `wail
 
 Keep untrusted builds separate from credentials and write permissions. Only the publishing job for an authorized, validated release tag may write releases. Check tag, source revision, changelog, native metadata, CLI version, archive contents and checksums against the [release guide](docs/releasing.md). Never move a published tag.
 
+From the repository root, run [zizmor](https://github.com/zizmorcore/zizmor/pkgs/container/zizmor) in Docker to audit workflows. The scan runs offline with read-only access to the workflows. It skips checks that require the GitHub API.
+
+```sh
+docker run --rm --network=none --read-only --cap-drop=all --security-opt=no-new-privileges \
+  -v "$PWD/.github/workflows:/repo/.github/workflows:ro" -w /repo \
+  ghcr.io/zizmorcore/zizmor:latest \
+  --offline --pedantic .github/workflows
+```
+
 ## Evidence and contributor responsibilities
 
 For each affected rule, record the revision, platform, checks, results and gaps. Treat unintended data disclosure, unauthorized writes and loss of release integrity as release blockers until fixed or mitigated. Run the relevant [test suites](docs/testing.md), including race checks for state changes, independent fixture verification for repair changes and native checks for dialog or drop changes. A skipped test supplies no evidence. Escalate unresolved risks to maintainers before release.
