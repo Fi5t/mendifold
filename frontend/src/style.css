@@ -1,0 +1,170 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  font:
+    14px -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  color: #202930;
+  color-scheme: light;
+  --surface: white;
+  --empty: #f5f7fa;
+  --line: #d8dfe3;
+  --sub: #5e6c78;
+  --blue: #205adc;
+  --control: white;
+  --border: #cfd7dd;
+  --hover: #eaf0f5;
+  --active: #e8efff;
+  --accent: #174fbf;
+  --selection: #f3f7ff;
+  --red: #d6362a;
+  --amber: #b56700;
+  --green: #137553;
+  --dots: #65758626;
+  --center: #f9fbfd;
+  --rim: #e9eef2;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  color: #edf2f8;
+  --surface: #191f28;
+  --empty: #11161d;
+  --line: #333e4c;
+  --sub: #b0becf;
+  --blue: #3165df;
+  --control: #212a36;
+  --border: #415064;
+  --hover: #303d50;
+  --active: #2b4166;
+  --accent: #b3ceff;
+  --selection: #202f49;
+  --red: #ff8276;
+  --amber: #ffc06a;
+  --green: #69d9aa;
+  --dots: #b8cce01f;
+  --center: #26313f;
+  --rim: #10151d;
+}
+body {
+  margin: 0;
+  background: var(--surface);
+  line-height: 1.45;
+}
+#root {
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+[hidden] {
+  display: none !important;
+}
+header,
+.row,
+button,
+.tools,
+.switch,
+footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header {
+  padding: 0 23px;
+  height: 66px;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+header .logo {
+  flex: none;
+}
+#theme {
+  padding: 0;
+  width: 36px;
+  flex: none;
+}
+.divider {
+  width: 1px;
+  height: 23px;
+  background: var(--line);
+  margin: 0 9px;
+}
+#name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 540;
+}
+.spacer {
+  flex: 1;
+}
+button,
+.tools,
+.switch {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--control);
+  box-shadow: 0 1px 2px #182f4310;
+}
+button {
+  min-height: 36px;
+  justify-content: center;
+  gap: 7px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  padding: 7px 13px;
+  color: inherit;
+  white-space: nowrap;
+}
+button:hover {
+  background: var(--hover);
+  border-color: var(--sub);
+}
+button:focus-visible,
+summary:focus-visible,
+select:focus-visible {
+  outline: 3px solid #458bfb;
+  outline-offset: 2px;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+button.primary {
+  background: var(--blue);
+  border-color: transparent;
+  color: white;
+  font-size: 14px;
+  min-height: 44px;
+  width: 100%;
+}
+button.primary:hover {
+  background: #1649b8;
+}
+button.flat,
+.tools button,
+.switch button {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+button.flat:hover,
+.tools button:hover,
+.switch button:hover {
+  background: var(--hover);
+}

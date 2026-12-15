@@ -1,0 +1,334 @@
+import { useEffect, useRef, useState } from 'react'
+import { Icon } from './Icon'
+import type { Format, Inspector, State } from './inspector'
+import { checks, kinds, norm, number, passed, plural, vec } from './mesh'
+import type { Scene } from './mesh'
+
+type Props = { ui: Inspector; state: State }
+
+function Compare({ ui, state }: Props) {
+  const { original, candidate } = state.preview!
+  const after = state.scene!.model === candidate
+  const beforeCount = original.model.groups.contact.length
+  const afterCount = candidate.groups.contact.length
+  const trend =
+    afterCount > beforeCount ? 'increased' : afterCount < beforeCount ? 'decreased' : 'are unchanged'
+  const rows = kinds
+    .filter((k) => k === 'contact' || original.model.groups[k].length || candidate.groups[k].length)
+    .map((k) => ({
+      label: checks[k][0] as string,
+      before: original.model.groups[k].length,
+      after: candidate.groups[k].length,
+    }))
+  rows.push({ label: 'Triangles', before: original.model.count, after: candidate.count })
+  return (
+    <>
+      <h1>Repair preview</h1>
+      <div className="switch" role="group" aria-label="Displayed mesh">
+        <button id="before" aria-pressed={!after} onClick={() => ui.compare(false)}>
+          Original
+        </button>
+        <button id="after" aria-pressed={after} onClick={() => ui.compare(true)}>
+          Repaired
+        </button>
+      </div>
+      <div className="compare">
+        {rows.map(({ label, before, after }) => (
+          <div key={label} className="row">
+            <span>{label}</span>
+            <b>
+              <span className="sr-only">Original </span>
+              {number(before)}
+              <span aria-hidden="true">　→　</span>
+              <span className="sr-only"> Repaired </span>
+              {number(after)}
+            </b>
+          </div>
+        ))}
+      </div>
+      {after ? (
+        <>
+          <Passed />
+          <p>
+            {afterCount
+              ? 'Vertex contacts ' + trend + '. Review these points before printing.'
+              : 'No vertex contacts remain.'}
+          </p>
+        </>
+      ) : (
+        <>
+          <b>Original mesh</b>
+          <p>Showing problems before repair.</p>
+        </>
+      )}
+      <hr />
+    </>
+  )
+}
+
+function Passed() {
+  return (
+    <div className="row ok">
+      <Icon name="check" />
+      <b>Edge checks passed</b>
+    </div>
+  )
+}
+
+function Navigation({
+  index,
+  total,
+  unit,
+  pick,
+}: {
+  index: number
+  total: number
+  unit: string
+  pick: (i: number) => void
+}) {
+  if (total <= 1) return null
+  return (
+    <span className="nav">
+      <button aria-label={'Previous ' + unit} onClick={() => pick((index + total - 1) % total)}>
+        <Icon name="prev" />
+      </button>
+      <button aria-label={'Next ' + unit} onClick={() => pick((index + 1) % total)}>
+        <Icon name="next" />
+      </button>
+    </span>
+  )
+}
+
+function Location({ ui, scene }: { ui: Inspector; scene: Scene }) {
+  const {
+    model,
+    selection: { kind, area, edge },
+  } = scene
+  if (!kind) return null
+  const boxes = model.areas[kind],
+    box = boxes[area],
+    count = box.list.length
+  const unit = checks[kind][2],
+    title = unit === 'vertex' ? 'Vertex' : 'Area'
+  const uses = box.list[0].uses
+  const item = box.list[edge ?? 0]
+  const [a, b] = item.ids.map((id) => model.points[id])
+  return (
+    <section aria-label="Selected location">
+      <hr />
+      <div className="row">
+        <h2 aria-live="polite">
+          {title} {number(area + 1)} <span className="muted">of {number(boxes.length)}</span>
+        </h2>
+        <Navigation
+          index={area}
+          total={boxes.length}
+          unit={title.toLowerCase()}
+          pick={(i) => ui.select(kind, i)}
+        />
+      </div>
+      <div id="loc">
+        {unit !== 'vertex' && plural(count, unit)}
+        {kind === 'multi' &&
+          uses &&
+          box.list.every((e) => e.uses === uses) &&
+          ' · ' + plural(uses, 'triangle') + ' per edge'}
+        <div className="coords">{box.mid.map((x, i) => 'XYZ'[i] + ' ' + x.toFixed(3)).join('　')}</div>
+      </div>
+      <button id="locate" onClick={() => ui.focus()}>
+        <Icon name="target" />
+        Focus {title.toLowerCase()}
+      </button>
+      {unit !== 'vertex' && (
+        <details open={edge !== null}>
+          <summary
+            onClick={(e) => {
+              e.preventDefault()
+              ui.pick(edge === null ? 0 : null)
+            }}
+          >
+            Inspect individual {unit}s
+          </summary>
+          {edge !== null && (
+            <>
+              <div className="row item">
+                <span aria-live="polite">
+                  {unit === 'edge' ? 'Edge ' : 'Face '}
+                  {number(edge + 1)} of {number(count)}
+                </span>
+                <Navigation index={edge} total={count} unit={unit} pick={(i) => ui.pick(i, true)} />
+              </div>
+              {unit === 'edge' && (
+                <p id="length" aria-live="polite">
+                  {norm(vec(a, b)).toPrecision(4)} mm
+                  {item.uses !== undefined && ' · ' + plural(item.uses, 'triangle')}
+                </p>
+              )}
+              <button id="focusEdge" className="flat" onClick={() => ui.pick(edge, true)}>
+                <Icon name="target" />
+                Focus {unit}
+              </button>
+            </>
+          )}
+        </details>
+      )}
+    </section>
+  )
+}
+
+function AllChecks({ scene }: { scene: Scene }) {
+  const { groups, assessment } = scene.model
+  return (
+    <details>
+      <summary>All checks</summary>
+      {kinds.map((k) => (
+        <p key={k}>
+          {checks[k][0]}　{number(groups[k].length)}
+        </p>
+      ))}
+      {assessment.stored_normal_mismatches !== undefined && (
+        <p>Stored normal mismatches　{number(assessment.stored_normal_mismatches)}</p>
+      )}
+      {assessment.edge_connected_components !== undefined && (
+        <p>Edge-connected components　{number(assessment.edge_connected_components)}</p>
+      )}
+      <p>
+        Vertices match by exact coordinates. Areas group defects that share vertices. X-ray shows hidden
+        locations with dashed outlines.
+      </p>
+      <p>Edge checks cannot rule out self-intersections or global orientation problems.</p>
+    </details>
+  )
+}
+
+export function Panel({ ui, state }: Props) {
+  const { scene, preview, job, saving, repairFailed } = state
+  const [format, setFormat] = useState<Format>('')
+  const pane = useRef<HTMLDivElement>(null)
+  const previous = useRef(preview)
+  const id = scene?.model.id
+  useEffect(() => {
+    if (pane.current) pane.current.scrollTop = 0
+    if (!!previous.current !== !!preview) {
+      document.getElementById(preview ? 'after' : 'repair')?.focus({ preventScroll: true })
+    }
+    previous.current = preview
+  }, [id, preview])
+  if (!scene) return null
+  const {
+    model,
+    selection: { kind, area },
+  } = scene
+  const busy = !!job || saving
+  return (
+    <aside aria-label="Inspector">
+      <div id="pane" ref={pane}>
+        {preview ? (
+          <Compare ui={ui} state={state} />
+        ) : (
+          <>
+            <h1>Problems</h1>
+            {passed(model) && (
+              <div className="passed">
+                <Passed />
+                <p>Check overall orientation and self-intersections separately.</p>
+              </div>
+            )}
+          </>
+        )}
+        {kinds.map((k) => {
+          const count = model.groups[k].length
+          if (!count) return null
+          return (
+            <button
+              key={k}
+              id={'issue-' + k}
+              className="issue"
+              aria-pressed={kind === k}
+              onClick={() => ui.select(k, 0)}
+            >
+              {k === 'contact' ? (
+                <Icon name="warning" color="var(--amber)" />
+              ) : (
+                <Icon name="error" color="var(--red)" />
+              )}
+              <span>{checks[k][0]}</span>
+              <b>{number(count)}</b>
+              <small>{checks[k][1]}</small>
+            </button>
+          )
+        })}
+        <Location ui={ui} scene={scene} />
+        {!preview && <AllChecks scene={scene} />}
+        <div className="sr-only" role="status">
+          {preview ? (model === preview.candidate ? 'Repaired. ' : 'Original. ') : ''}
+          {kind
+            ? checks[kind][0] +
+              ', ' +
+              number(model.groups[kind].length) +
+              '. ' +
+              (kind === 'contact' ? 'Vertex ' : 'Area ') +
+              number(area + 1) +
+              ' of ' +
+              number(model.areas[kind].length)
+            : 'Edge checks passed.'}
+        </div>
+      </div>
+      <div id="actions">
+        {preview ? (
+          <>
+            <button id="save" className="primary" disabled={busy} onClick={() => ui.save()}>
+              <Icon name="save" />
+              {saving ? 'Saving…' : 'Save repaired copy'}
+            </button>
+            <button id="cancel" className="flat" disabled={busy} onClick={() => ui.back()}>
+              Back to inspection
+            </button>
+          </>
+        ) : (
+          <>
+            {repairFailed && kind && (
+              <button
+                className="flat"
+                onClick={() => {
+                  ui.focus()
+                  ui.dismiss()
+                }}
+              >
+                <Icon name="target" />
+                Focus remaining issue
+              </button>
+            )}
+            <label className="format">
+              Output format
+              <select disabled={busy} value={format} onChange={(e) => setFormat(e.target.value as Format)}>
+                <option value="">Same as input</option>
+                <option value="binary">Binary STL</option>
+                <option value="ascii">ASCII STL</option>
+              </select>
+            </label>
+            <button id="repair" className="primary" disabled={busy} onClick={() => ui.preview(format)}>
+              <Icon name="tool" />
+              Preview repair
+            </button>
+            <p>Original file stays unchanged.</p>
+          </>
+        )}
+      </div>
+    </aside>
+  )
+}
+
+export function Stats({ scene }: { scene: Scene }) {
+  const { model } = scene
+  return (
+    <footer id="stats">
+      <Icon name="cube" />
+      {model.size.map((x) => x.toFixed(3)).join(' × ')} mm (assumed)
+      <span className="divider" />
+      {plural(model.count, 'triangle')}
+      <span className="divider" />
+      {model.binary ? 'Binary' : 'ASCII'} STL
+    </footer>
+  )
+}

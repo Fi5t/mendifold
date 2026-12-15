@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="286" height="24" viewBox="0 0 286 24">
+  <style>
+    text { font: italic 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #636c76; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #a6adb5; }
+    }
+  </style>
+  <text x="143" y="17" text-anchor="middle">(Mendifold combines “mend” and “manifold”)</text>
+</svg>

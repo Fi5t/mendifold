@@ -1,0 +1,194 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/Fi5t/mendifold/internal/mesh"
+	"github.com/Fi5t/mendifold/internal/version"
+)
+
+const usage = `Usage:
+  mendifold inspect [--json] INPUT.stl
+  mendifold repair --output OUTPUT.stl [--format binary|ascii] [--json] INPUT.stl
+  mendifold --help
+  mendifold --version
+`
+
+type options struct {
+	command, input, output string
+	format                 string
+	json                   bool
+}
+
+func parseOptions(args []string) (options, error) {
+	var o options
+	if len(args) == 0 || (args[0] != "inspect" && args[0] != "repair") {
+		return o, fmt.Errorf("expected inspect or repair")
+	}
+	o.command = args[0]
+	seen := make(map[string]bool)
+	positional := false
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if !positional && arg == "--" {
+			positional = true
+			continue
+		}
+		if !positional && strings.HasPrefix(arg, "-") {
+			key, value, hasValue := strings.Cut(arg, "=")
+			if seen[key] {
+				return o, fmt.Errorf("repeated option %q", key)
+			}
+			seen[key] = true
+			switch key {
+			case "--json":
+				if hasValue {
+					return o, fmt.Errorf("--json takes no value")
+				}
+				o.json = true
+			case "--output", "--format":
+				if o.command != "repair" {
+					return o, fmt.Errorf("%s is only valid for repair", key)
+				}
+				if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+					i++
+					value = args[i]
+				}
+				if value == "" {
+					return o, fmt.Errorf("%s requires a value", key)
+				}
+				if key == "--output" {
+					o.output = value
+					continue
+				}
+				o.format = value
+				if o.format != "binary" && o.format != "ascii" {
+					return o, fmt.Errorf("unknown format %q", value)
+				}
+			default:
+				return o, fmt.Errorf("unknown option %q", key)
+			}
+		} else {
+			if o.input != "" {
+				return o, fmt.Errorf("expected exactly one input path")
+			}
+			if arg == "" {
+				return o, fmt.Errorf("missing input path")
+			}
+			o.input = arg
+		}
+	}
+	if o.input == "" {
+		return o, fmt.Errorf("missing input path")
+	}
+	if o.command == "repair" && o.output == "" {
+		return o, fmt.Errorf("repair requires --output")
+	}
+	return o, nil
+}
+
+type report struct {
+	SchemaVersion int              `json:"schema_version"`
+	Status        string           `json:"status"`
+	InputFormat   string           `json:"input_format"`
+	Before        mesh.Assessment  `json:"before"`
+	After         *mesh.Assessment `json:"after"`
+	Output        *string          `json:"output"`
+	Reason        *string          `json:"reason"`
+}
+
+func printReport(w io.Writer, jsonOutput bool, r report) error {
+	if jsonOutput {
+		return json.NewEncoder(w).Encode(r)
+	}
+	a := r.Before
+	if r.After != nil {
+		a = *r.After
+	}
+	if _, err := fmt.Fprintf(w, "%s (%s input): %d triangles, %d vertices, %d boundary edges, %d overincident edges, %d winding conflicts, %d duplicates, %d degenerates, %d disconnected vertex links, %d edge-connected components, %d stored normal mismatches\n",
+		r.Status, r.InputFormat, a.Triangles, a.Vertices, a.BoundaryEdges, a.OverincidentEdges, a.InconsistentWindingEdges, a.DuplicateFaces, a.DegenerateFaces, a.DisconnectedVertexLinks, a.EdgeConnectedComponents, a.StoredNormalMismatches); err != nil {
+		return err
+	}
+	if r.Reason != nil {
+		_, err := fmt.Fprintln(w, *r.Reason)
+		return err
+	}
+	if r.Output != nil {
+		_, err := fmt.Fprintln(w, *r.Output)
+		return err
+	}
+	return nil
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	return runWithPublisher(args, stdout, stderr, mesh.NewPublisher())
+}
+
+func runWithPublisher(args []string, stdout, stderr io.Writer, publisher mesh.Publisher) int {
+	fail := func(code int, err error) int {
+		_, _ = fmt.Fprintln(stderr, err)
+		return code
+	}
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "--version") {
+		text := usage
+		if args[0] == "--version" {
+			text = "mendifold " + version.Version + "\n"
+		}
+		if _, err := io.WriteString(stdout, text); err != nil {
+			return fail(4, err)
+		}
+		return 0
+	}
+	o, err := parseOptions(args)
+	if err != nil {
+		return fail(2, err)
+	}
+	data, err := os.ReadFile(o.input)
+	if err != nil {
+		return fail(4, err)
+	}
+	ctx := context.Background()
+	input, err := mesh.Parse(ctx, data)
+	if err != nil {
+		return fail(2, fmt.Errorf("malformed STL: %w", err))
+	}
+	before, err := input.Assess(ctx)
+	if err != nil {
+		return fail(4, err)
+	}
+	r := report{SchemaVersion: 1, InputFormat: input.Format(), Before: before}
+	exit := 0
+	switch {
+	case o.command == "repair":
+		result, ioErr := publisher.RepairFile(input, o.output, o.format)
+		if ioErr != nil {
+			return fail(4, ioErr)
+		}
+		r.After = result.After
+		if result.Unresolved != nil {
+			reason := result.Unresolved.Error()
+			r.Status, r.Reason, exit = "unresolved", &reason, 3
+		} else {
+			r.Status, r.Output = "repaired", &o.output
+			if result.Warning != "" {
+				_, _ = fmt.Fprintln(stderr, "warning:", result.Warning)
+			}
+		}
+	case r.Before.EdgeValid:
+		r.Status = "edge_valid"
+	default:
+		r.Status, exit = "edge_invalid", 1
+	}
+	if err := printReport(stdout, o.json, r); err != nil {
+		if r.Output != nil {
+			err = fmt.Errorf("write assessment after verified STL was already published to %q: %w", *r.Output, err)
+		}
+		return fail(4, err)
+	}
+	return exit
+}
