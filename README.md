@@ -26,7 +26,7 @@ Mendifold preserves the original file. It cannot fill arbitrary holes or guarant
 
 ## CLI
 
-The standalone CLI uses the same repair engine as the desktop app. Download it or use Go 1.25+ and run `make cli` to build it in `build/bin/cli/`. The examples assume `mendifold` is on your `PATH`.
+The standalone CLI uses the same repair engine as the desktop app. Download it or use Go 1.26+ and run `make cli` to build it in `build/bin/cli/`. The examples assume `mendifold` is on your `PATH`.
 
 ```sh
 mendifold inspect part.stl
@@ -46,7 +46,7 @@ For other bug reports, include the smallest shareable STL that reproduces the is
 
 ### Build from source
 
-Desktop development requires Go 1.25+, Node.js 22.14+, npm, GNU Make, Bash and the [Wails prerequisites](https://wails.io/docs/gettingstarted/installation/). Run these commands from the repository root.
+Desktop development requires Go 1.26+, Node.js 22.14+, npm, GNU Make, Bash and the [Wails prerequisites](https://wails.io/docs/gettingstarted/installation/). Run these commands from the repository root.
 
 ```sh
 make tools
