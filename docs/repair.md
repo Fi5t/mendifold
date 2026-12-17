@@ -25,7 +25,19 @@ A nonempty mesh passes when every edge has two opposite uses and there are no du
 3. For each remaining four-use edge, pair the two forward uses with the two reverse uses to maximize the sum of radial direction dot products. A score gap of 10⁻¹² or less is ambiguous. Split each pair at its own displaced midpoint. If the radial sum has length below 10⁻⁹, use the edge axis crossed with the forward radial direction. Try the preferred displacement, then its opposite.
 4. Encode the result, compute normals from the encoded vertices, and reparse the bytes. Verify the planned geometry, distinct vertices, winding, edge validity, and normals. Check for unintended contact or overlap in candidate pairs involving at least one changed facet, using exact predicates on decoded coordinates.
 
-An unsafe or ambiguous edit leaves the destination untouched. Passing these checks does not certify exterior orientation, intersections between unchanged facets, or printability.
+An unsafe or ambiguous edit leaves the destination untouched. Removing a duplicate can expose an open edge even when the input has zero boundary edges. The refusal describes the edge after cleanup and gives the surviving face’s original record number (starting at zero) and both endpoints in model coordinates.
+
+If an edit creates a conflict, the engine traces the affected faces through cleanup and splitting to the input records. For a split it can identify the parent triangles even when the attempted contact has no exact counterpart in the original. The [viewer](desktop.md#when-repair-stops) and [CLI](cli.md#repair-guidance) distinguish these approximate regions from exact source geometry. Guidance leaves all limits and verification steps in force.
+
+Passing these checks does not certify exterior orientation, intersections between unchanged facets, or printability. To check all eligible face pairs separately, use [deep inspection](cli.md#deep-inspection).
+
+## Triangular fill
+
+The [desktop fill preview](desktop.md#fill-a-triangular-opening) is an explicit edit. Standard repair in both the desktop app and CLI still refuses surviving open boundaries. No distance or hole diameter determines intent.
+
+The selected point IDs must identify the entire boundary, a cycle of three single-use edges. The source must have consistent winding, connected vertex fans, and no duplicate, degenerate or overincident geometry. The new triangle opposes each boundary edge and uses only existing vertices. A collinear loop or a face that already exists is refused.
+
+Mendifold checks the planned surface and checks it again after decoding the proposed file. Each shell must have nonzero signed volume, closed vertex links and opposing edge uses. The shell and vertex counts must stay fixed. A whole-mesh intersection check rejects unintended contact even on unrelated faces. The output must retain all original triangles in order with identical coordinates and winding, followed by exactly one new face. STL normals are regenerated. Even slight coordinate rounding during conversion prevents a fill.
 
 ## Repair limits
 
@@ -39,5 +51,7 @@ All maxima are inclusive. `D` is the retained parent's bounding-box diagonal and
 | Splits | 19 edges, 71 touched source faces and at most 147 replacement faces |
 | Midpoint offset | `L` is the smaller of 10% of edge length and 0.000002 model units. Encoding error ≤ L. Displacement ≤ 2L from the original midpoint and ≤ 2L from the encoded endpoints' midpoint, recomputing L for those endpoints. |
 | Encoding conversion | Movement ≤ 10⁻⁶ of the planned diagonal. Area and oriented-volume changes each ≤ 0.01% of the absolute planned measure. A zero baseline permits zero drift. |
+
+When conversion rounds coordinates, the volume limit applies to the exact signed sums before and after encoding, regardless of facet order or distance between parts. For high-precision ASCII models, keep the original encoding to avoid binary32 rounding.
 
 Encoded split points must also remain distinct from prior points and the encoded original midpoint. The [independent sample checks](testing.md#sample-geometry) measure the combined effect of these edits on a real model.
