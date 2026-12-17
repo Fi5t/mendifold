@@ -292,7 +292,7 @@ test('failed repair or failed verification keeps original open and cannot save',
     assert.match(ui.snapshot().error!, /preserve this shape|verification/i)
     assert.equal(ui.snapshot().scene, source)
     assert.equal(ui.snapshot().preview, null)
-    assert.match(markup(ui), /Focus remaining issue/)
+    assert.doesNotMatch(markup(ui), /Focus remaining issue|focus-guidance/)
     assert.doesNotMatch(markup(ui), /Save repaired copy/)
   }
 })
@@ -397,7 +397,8 @@ test('save only sends verified candidate, handles cancel, failure and retry whil
   await ui.save()
   assert.doesNotMatch(ui.snapshot().notice ?? '', /saved/i)
   await ui.save()
-  assert.match(ui.snapshot().error!, /Read only folder/)
+  assert.match(ui.snapshot().error!, /Read only folder.*writable folder/)
+  assert.equal(ui.snapshot().refusal,null)
   await ui.save()
   assert.deepEqual(ids, ['candidate', 'candidate', 'candidate'])
   assert.match(ui.snapshot().notice!, /fixed.stl/)

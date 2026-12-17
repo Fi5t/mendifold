@@ -65,7 +65,7 @@ func TestCancellationInsideEnginePhases(t *testing.T) {
 	}{
 		{"topology", func(ctx context.Context) error { _, err := newTopology(ctx, fs); return err }},
 		{"links", func(ctx context.Context) error { _, err := topo.pinches(ctx); return err }},
-		{"orientation", func(ctx context.Context) error { return orient(ctx, fs, topo) }},
+		{"orientation", func(ctx context.Context) error { return orient(ctx, &c, topo) }},
 		{"patches", func(ctx context.Context) error { _, err := discardPatches(ctx, &c, topo); return err }},
 		{"residual", func(ctx context.Context) error { return splitResidual(ctx, &c, topo, make([]bool, len(fs)), binarySTL) }},
 		{"serialization", func(ctx context.Context) error { return writeSTL(ctx, io.Discard, fs, binarySTL) }},

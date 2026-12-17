@@ -109,6 +109,97 @@ function Navigation({
   )
 }
 
+const repairStages: Record<string, string> = {
+  cleanup: 'Removing unusable faces',
+  fill: 'Filling the opening',
+  orient: 'Orienting faces',
+  discard: 'Removing small patches',
+  split: 'Splitting a shared edge',
+  convert: 'Converting the STL',
+  verify: 'Verifying the result',
+}
+
+function sentence(text: string) {
+  const start = text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(text) ? start : start + '.'
+}
+
+function RepairGuidance({ ui, state }: Props) {
+  const { operation, explanation, action, locations } = state.refusal!
+  const selected = state.scene!.selection.guidance
+  const index = selected?.index ?? 0
+  const location = locations[index]
+
+  const detail = location && (
+    <>
+      Location {number(index + 1)} of {number(locations.length)}
+      {selected && ' · Selected'}
+      <p>
+        {location.kind === 'region' ? 'Approximate source region' : 'Source ' + location.kind}
+        {' · STL record '}
+        {number(location.record)} (zero-based)
+      </p>
+    </>
+  )
+  return (
+    <section id="repair-guidance" aria-labelledby="guidance-heading">
+      <div className="row">
+        <h2 id="guidance-heading">
+          <Icon name="error" color="var(--red)" />
+          Repair refused
+        </h2>
+        <button
+          id="dismiss-guidance"
+          className="flat"
+          aria-label="Dismiss guidance"
+          onClick={(event) => {
+            const restoreFocus = event.currentTarget === document.activeElement
+            ui.dismiss()
+            if (restoreFocus) document.getElementById('repair')?.focus()
+          }}
+        >
+          Dismiss
+        </button>
+      </div>
+      <div role="alert">
+        <b>{repairStages[operation] ?? operation}</b>
+        <p>{sentence(explanation)}</p>
+        <p>
+          {sentence(action)}
+        </p>
+      </div>
+      {location && (
+        <div id="guidance-detail">
+          <div className="row">
+            <button id="focus-guidance" onClick={() => ui.focusGuidance(index)}>
+              <Icon name="target" />
+              Focus location
+            </button>
+            <Navigation
+              id="guidance"
+              index={index}
+              total={locations.length}
+              unit="location"
+              pick={(i) => ui.focusGuidance(i)}
+            />
+          </div>
+          {!selected && detail}
+          <div role="status" aria-atomic="true">
+            {selected && detail}
+          </div>
+          {location.points.map((point, i) => (
+            <div className="coords" key={i}>
+              {point.map((x, axis) => (
+                <span key={axis}>{'XYZ'[axis] + ' ' + x}</span>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function ShellBrowser({ ui, scene }: { ui: Inspector; scene: Scene }) {
   const { components } = scene.model
   const index = scene.selection.component
@@ -470,7 +561,7 @@ function Intersections({ ui, state }: Props) {
 }
 
 export function Panel({ ui, state }: Props) {
-  const { scene, preview, job, saving, repairFailed } = state
+  const { scene, preview, job, saving, refusal } = state
   const [format, setFormat] = useState<Format>('')
   const pane = useRef<HTMLDivElement>(null)
   const previous = useRef(preview)
@@ -483,7 +574,7 @@ export function Panel({ ui, state }: Props) {
       button?.focus({ preventScroll: true })
     }
     previous.current = preview
-  }, [id, preview, repairFailed])
+  }, [id, preview, refusal])
   if (!scene) return null
   const {
     model,
@@ -498,6 +589,7 @@ export function Panel({ ui, state }: Props) {
         ) : (
           <>
             <h1>Problems</h1>
+            {refusal && <RepairGuidance ui={ui} state={state} />}
             {passed(model) && (
               <div className="passed">
                 <Passed />
@@ -543,7 +635,7 @@ export function Panel({ ui, state }: Props) {
               number(area + 1) +
               ' of ' +
               number(model.areas[kind].length)
-            : !repairFailed &&
+            : !refusal &&
               !scene.selection.intersection &&
               !scene.selection.shell &&
               passed(model) &&
@@ -568,18 +660,6 @@ export function Panel({ ui, state }: Props) {
           </>
         ) : (
           <>
-            {repairFailed && kind && (
-              <button
-                className="flat"
-                onClick={() => {
-                  ui.focus()
-                  ui.dismiss()
-                }}
-              >
-                <Icon name="target" />
-                Focus remaining issue
-              </button>
-            )}
             <label className="format">
               Output format
               <select disabled={busy} value={format} onChange={(e) => setFormat(e.target.value as Format)}>

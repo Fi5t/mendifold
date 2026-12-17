@@ -74,7 +74,9 @@ func writeSTL(ctx context.Context, w io.Writer, faces []facet, format encoding) 
 
 func validateCandidate(ctx context.Context, in []facet, c *candidate, got []facet, t topology, format encoding) error {
 	if len(got) != len(c.facets) {
-		return fmt.Errorf("serialized candidate changed the facet count")
+		return refuse("verify", "facet_count",
+			fmt.Sprintf("serialized candidate changed the facet count from %d to %d. The count mismatch prevents reliable source location mapping", len(c.facets), len(got)),
+			preservePrecision)
 	}
 	encodedToOriginal := make(map[point]point)
 	changed := make([]bool, len(got))
@@ -86,14 +88,16 @@ func validateCandidate(ctx context.Context, in []facet, c *candidate, got []face
 		planned := c.facets[i].p
 		source := in[c.source[i]].p
 		if dot(normal(planned), normal(f.p)) <= 0 {
-			return fmt.Errorf("serialization inverted or collapsed facet %d", i)
+			locations := c.sourceLocations(in, i)
+			return refuse("convert", "facet_collapse", fmt.Sprintf("serialization inverted or collapsed facet %d", i), preservePrecision, locations...)
 		}
 		for j, p := range f.p {
 			if p != encodedPoint(planned[j], format) {
-				return fmt.Errorf("serialized facet %d has unexpected coordinates", i)
+				locations := c.sourceLocations(in, i)
+				return refuse("verify", "coordinates", fmt.Sprintf("serialized facet %d has unexpected coordinates", i), preservePrecision, locations...)
 			}
 			if other, ok := encodedToOriginal[p]; ok && other != planned[j] {
-				return fmt.Errorf("serialization merged distinct vertices at facet %d", i)
+				return c.vertexMerge(ctx, i, other, planned[j], p, "")
 			}
 			encodedToOriginal[p] = planned[j]
 		}
@@ -121,23 +125,31 @@ func validateCandidate(ctx context.Context, in []facet, c *candidate, got []face
 		}
 		scale := pre.bounds.diagonal()
 		if !finite(scale) || !finite(pre.area) || !finite(post.area) || !finite(pre.volume) || !finite(post.volume) {
-			return fmt.Errorf("serialization geometry bounds cannot be established")
+			return refuse("convert", "numeric_range",
+				"serialization geometry bounds cannot be established. The whole-model calculation is outside numeric range and gives no source location", preservePrecision)
 		}
 		for i, f := range got {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			for j, p := range f.p {
-				if magnitude(sub(p, c.facets[i].p[j])) > 1e-6*scale {
-					return fmt.Errorf("serialization displacement exceeds one millionth of the bounding-box diagonal")
+				if distance := magnitude(sub(p, c.facets[i].p[j])); distance > 1e-6*scale {
+					original := c.facets[i].p[j]
+					why := fmt.Sprintf("serialization displacement exceeds one millionth of the bounding-box diagonal. "+
+						"A vertex moved %g model units (limit %g)", distance, 1e-6*scale)
+					return refuse("convert", "displacement", why, preservePrecision, location("point", c.source[i], original))
 				}
 			}
 		}
 		if math.Abs(pre.area-post.area) > 1e-4*pre.area || math.Abs(pre.volume-post.volume) > 1e-4*math.Abs(pre.volume) {
-			return fmt.Errorf("serialization exceeds 0.01%% area or oriented-volume preservation")
+			why := fmt.Sprintf("serialization exceeds 0.01%% area or oriented-volume preservation. "+
+				"Area changed by %g square model units (limit %g), oriented volume by %.17g cubic model units (limit %.17g). "+
+				"Whole-model measurements cannot identify a single source location",
+				math.Abs(pre.area-post.area), 1e-4*pre.area, math.Abs(pre.volume-post.volume), 1e-4*math.Abs(pre.volume))
+			return refuse("convert", "measure_drift", why, preservePrecision)
 		}
 	}
-	pairs, err := checkContacts(ctx, got, changed)
+	pairs, err := checkCandidateContacts(ctx, got, changed, in, c)
 	c.ledger.ContactPairs = pairs
 	if err != nil {
 		return err
@@ -155,6 +167,8 @@ func validateCandidate(ctx context.Context, in []facet, c *candidate, got []face
 	return err
 }
 
+const validationFailure = "serialized candidate failed edge or stored-normal validation"
+
 // verifyCandidate checks a complete serialized file. When a repair plan is
 // available, the exact same source, geometry and contact checks apply to
 // previews and CLI output. A saved preview must also match the supplied bytes.
@@ -164,10 +178,12 @@ func verifyCandidate(ctx context.Context, data []byte, format encoding, source [
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("serialized candidate is malformed: %w", err)
+		return nil, refuse("verify", "invalid_serialization",
+			fmt.Sprintf("serialized candidate is malformed: %v. The file could not be decoded to identify a source location", err), preservePrecision)
 	}
 	if format != "" && in.format != format {
-		return nil, fmt.Errorf("serialized candidate has unexpected format %s", in.format)
+		return nil, refuse("verify", "unexpected_format",
+			fmt.Sprintf("serialized candidate has unexpected format %s. A file format mismatch has no geometric location", in.format), preservePrecision)
 	}
 	t, err := newTopology(ctx, in.facets)
 	if err != nil {
@@ -184,7 +200,15 @@ func verifyCandidate(ctx context.Context, data []byte, format encoding, source [
 		return nil, err
 	}
 	if !a.EdgeValid || a.StoredNormalMismatches != 0 {
-		return &a, fmt.Errorf("serialized candidate failed edge or stored-normal validation; inspect the reported counts")
+		if c != nil && format == binarySTL {
+			if err := c.findBinaryMerge(ctx, in.facets); err != nil {
+				return &a, err
+			}
+		}
+		return &a, refuse("verify", "invalid_candidate",
+			fmt.Sprintf(validationFailure+". Edge valid %t, stored-normal mismatches %d. These totals do not isolate a source location",
+				a.EdgeValid, a.StoredNormalMismatches),
+			"Inspect the reported counts and retry using the original encoding")
 	}
 	if c != nil {
 		if err := validateCandidate(ctx, source, c, in.facets, t, format); err != nil {

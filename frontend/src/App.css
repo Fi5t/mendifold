@@ -170,6 +170,50 @@ hr {
   min-height: 29px;
   border-radius: 6px;
 }
+#repair-guidance {
+  margin-bottom: 16px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--red);
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#repair-guidance .row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#guidance-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#dismiss-guidance {
+  min-height: 30px;
+  padding: 4px 6px;
+  color: var(--accent);
+}
+#guidance-detail {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+#guidance-detail .row {
+  margin-bottom: 8px;
+}
+#guidance-detail p {
+  margin-top: 2px;
+}
+#guidance-detail .coords {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1em;
+  margin-bottom: 0;
+  line-height: 1.45;
+  user-select: text;
+}
 #shell-browser {
   margin-top: 14px;
   padding-block: 10px;

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,10 +15,11 @@ import (
 
 const usage = `Usage:
   mendifold inspect [--deep] [--independent-solids] [--json] INPUT.stl
-  mendifold repair --output OUTPUT.stl [--format binary|ascii] [--json] INPUT.stl
+  mendifold repair --output OUTPUT.stl [--format binary|ascii] [--guidance] [--json] INPUT.stl
   mendifold --help
   mendifold --version
 
+  --guidance  Include structured repair refusals in JSON (schema 4).
   --deep  Scan for intersecting faces. Exit status still reflects edge checks.
   --independent-solids  Check shell orientation as separate solids. Includes --deep.
 `
@@ -26,7 +28,7 @@ type options struct {
 	command, input, output string
 	format                 string
 	json                   bool
-	deep, solids           bool
+	deep, solids, guidance bool
 }
 
 func parseOptions(args []string) (options, error) {
@@ -56,6 +58,11 @@ func parseOptions(args []string) (options, error) {
 				}
 				o.deep = true
 				o.solids = o.solids || key == "--independent-solids"
+			case "--guidance":
+				if o.command != "repair" || hasValue {
+					return o, fmt.Errorf("--guidance takes no value and is only valid for repair")
+				}
+				o.guidance = true
 			case "--json":
 				if hasValue {
 					return o, fmt.Errorf("--json takes no value")
@@ -110,6 +117,7 @@ type report struct {
 	After         *mesh.Assessment        `json:"after"`
 	Output        *string                 `json:"output"`
 	Reason        *string                 `json:"reason"`
+	Refusal       *mesh.Refusal           `json:"refusal,omitempty"`
 	Intersections *mesh.Intersections     `json:"intersections,omitempty"`
 	Shells        []mesh.ShellOrientation `json:"shells,omitzero"`
 }
@@ -222,6 +230,12 @@ func (cmd command) complete(ctx context.Context, o options, input mesh.Input, be
 		result, ioErr := cmd.publisher.RepairFile(input, o.output, o.format)
 		if ioErr != nil {
 			return cmd.fail(4, fmt.Errorf("%w. Choose a new output filename in a writable folder and retry", ioErr))
+		}
+		if o.guidance {
+			r.SchemaVersion = 4
+			if result.Unresolved != nil {
+				errors.As(result.Unresolved, &r.Refusal)
+			}
 		}
 		r.After = result.After
 		if result.Unresolved != nil {

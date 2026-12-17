@@ -294,22 +294,68 @@ func (a *App) readFile(op *operation, path string) (*Document, error) {
 	return a.inspect(op, filepath.Base(path), data)
 }
 
+type PreviewResult struct {
+	Source    string        `json:"source"`
+	Candidate *Document     `json:"candidate,omitempty"`
+	Refusal   *mesh.Refusal `json:"refusal,omitempty"`
+}
+
+// Preview retains the original error-based bridge contract.
 func (a *App) Preview(job, source, format string) (*Document, error) {
-	op := a.begin(job)
-	defer a.finish(op)
-	a.mu.Lock()
-	s := a.source
-	a.mu.Unlock()
-	if source == "" || s.id != source {
-		return nil, errors.New("source changed. Open the model again")
-	}
-	a.progress(job, "Repairing and verifying serialized geometry…")
-	data, view, err := mesh.Preview(op.ctx, s.data, format)
+	result, err := a.PreviewGuided(job, source, format)
 	if err != nil {
 		return nil, err
 	}
+	if result.Refusal != nil {
+		return nil, result.Refusal
+	}
+	return result.Candidate, nil
+}
+
+// PreviewGuided keeps geometry refusals separate from canceled jobs and
+// transport errors. Only a verified candidate can acquire a document ID.
+func (a *App) PreviewGuided(job, source, format string) (*PreviewResult, error) {
+	return a.preview(job, source, format, "Repairing and verifying serialized geometry…", mesh.Preview)
+}
+
+func (a *App) preview(job, source, format, stage string,
+	prepare func(context.Context, []byte, string) ([]byte, mesh.View, error)) (*PreviewResult, error) {
+	a.mu.Lock()
+	s := a.source
+	if job == "" || source == "" || s.id != source {
+		a.mu.Unlock()
+		return nil, errors.New("source changed. Open the model again")
+	}
+	op := a.beginLocked(job)
+	a.mu.Unlock()
+	defer a.finish(op)
+	a.progress(job, stage)
+	data, view, err := prepare(op.ctx, s.data, format)
+	if err != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if canceled := op.ctx.Err(); canceled != nil {
+			return nil, canceled
+		}
+		if a.source.id != source {
+			return nil, errors.New("source changed during repair")
+		}
+		var refusal *mesh.Refusal
+		if errors.As(err, &refusal) {
+			// A current refusal retires the last preview. Retain only the
+			// same delivery rollback that a successful commit would keep.
+			a.previous = rollback{op.job, a.source, a.candidate}
+			a.candidate = snapshot{}
+			return &PreviewResult{Source: source, Refusal: refusal}, nil
+		}
+		return nil, err
+	}
 	name := strings.TrimSuffix(s.name, filepath.Ext(s.name)) + "-repaired.stl"
-	return a.commit(op, snapshot{name: name, data: data}, view, source)
+	doc, err := a.commit(op, snapshot{name: name, data: data}, view, source)
+	if err != nil {
+		return nil, err
+	}
+	return &PreviewResult{Source: source, Candidate: doc}, nil
 }
 
 type ScanResult struct {

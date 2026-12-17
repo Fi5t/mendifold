@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -76,6 +78,20 @@ func TestDeepSeparateShells(t *testing.T) {
 	code, out, errText := invoke("inspect", "--deep", input)
 	if code != 0 || errText != "" || !strings.Contains(out, "Intersecting face pairs: 0, affected faces: 0") {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, errText)
+	}
+}
+
+func TestBoundaryRefusalLocation(t *testing.T) {
+	a, b, c := testPoint{2, 3, 4}, testPoint{5, 6, 7}, testPoint{8, 0, 1}
+	input := testFile(t, "open.stl", asciiFixture([]testFace{{}, {a, b, c}, {c, b, a}}))
+	dst := filepath.Join(t.TempDir(), "out.stl")
+	r := assessCommand(t, 3, "repair", "--output", dst, "--json", input)
+	if r.Status != "unresolved" || r.Output != nil || r.Reason == nil ||
+		!strings.Contains(*r.Reason, "source face 1 (zero-based), edge [2 3 4] to [5 6 7]") {
+		t.Fatalf("missing boundary location: %+v", r)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("expected no output, stat error: %v", err)
 	}
 }
 

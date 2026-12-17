@@ -9,7 +9,23 @@ import {
   prepare,
   vec,
 } from './mesh'
-import type { DocumentResult, Kind, Model, Pair, Scene, Selection } from './mesh'
+import type { DocumentResult, Kind, Model, Pair, RepairLocation, Scene, Selection } from './mesh'
+
+export type { RepairLocation }
+
+export interface Refusal {
+  operation: string
+  cause: string
+  explanation: string
+  action: string
+  locations: RepairLocation[]
+}
+
+interface PreviewResult {
+  source: string
+  candidate?: DocumentResult
+  refusal?: Refusal
+}
 
 // Go preserves STL order, including duplicate faces, and skips only flat records.
 function drawableLookup({ count, faces, flat_records: flat = [] }: Model) {
@@ -29,6 +45,40 @@ function drawableLookup({ count, faces, flat_records: flat = [] }: Model) {
   return (record: number) => {
     if (!Number.isSafeInteger(record) || record < 0 || record >= count) return -1
     return indices ? indices[record] : record
+  }
+}
+
+// A refused candidate has its own face order. Only accept locations that
+// identify the exact vertices of the specified original STL record.
+function checkedRefusal(refusal: Refusal, model: Model): Refusal {
+  const { operation, cause, explanation, action, locations } = refusal
+  if (![operation, cause, explanation, action].every((v) => typeof v === 'string' && v.trim()))
+    throw Error('Repair stopped without a complete explanation. Check the original file.')
+  if (Array.isArray(locations) && !locations.length) return refusal
+  const drawable = drawableLookup(model)
+  const valid = (location: RepairLocation) => {
+    if (!location) return false
+    const { kind, record, points } = location
+    const size = { point: 1, edge: 2, face: 3, region: 3 }[kind]
+    if (!drawable || !Array.isArray(points) || points.length !== size) return false
+    const ids = model.faces[drawable(record)]?.ids
+    if (!ids) return false
+    const matched = new Set<number>()
+    for (const point of points) {
+      if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite)) return false
+      const id = ids.find((i) => point.every((v, axis) => v === model.points[i][axis]))
+      if (id === undefined || matched.has(id)) return false
+      matched.add(id)
+    }
+    return true
+  }
+  if (Array.isArray(locations) && locations.every(valid)) return refusal
+  return {
+    ...refusal,
+    explanation:
+      explanation.replace(/([^.?!])$/, '$1.') +
+      ' The reported locations could not be matched to this source.',
+    locations: [],
   }
 }
 
@@ -116,6 +166,7 @@ export interface Bridge {
   Drop(job: string, token: string): Result
   Import(job: string, name: string, data: string): Result
   Preview(job: string, source: string, format: Format): Result
+  PreviewGuided?(job: string, source: string, format: Format): Promise<PreviewResult>
   Scan(job: string, document: string): Promise<ScanResult>
   ScanSolids(job: string, document: string): Promise<ScanResult>
   Cancel(job: string): Promise<void>
@@ -164,7 +215,7 @@ export interface State {
   notice: string | null
   warning: string | null
   error: string | null
-  repairFailed: boolean
+  refusal: Refusal | null
 }
 
 type Source = 'Sample' | 'Open' | File | { token: string }
@@ -182,7 +233,7 @@ export class Inspector {
     notice: null,
     warning: null,
     error: null,
-    repairFailed: false,
+    refusal: null,
   }
   private listeners = new Set<() => void>()
   private serial = 0
@@ -208,7 +259,8 @@ export class Inspector {
     for (const notify of this.listeners) notify()
   }
   dismiss() {
-    this.set({ notice: null, error: null, repairFailed: false })
+    if (this.state.scene?.selection.guidance) this.clearPair()
+    this.set({ notice: null, error: null, refusal: null })
   }
   progress({ job, stage }: Progress) {
     if (job === this.state.job) this.set({ stage })
@@ -238,17 +290,29 @@ export class Inspector {
   private async run(
     action: 'load' | 'sample' | 'preview',
     stage: string,
-    request: (job: string) => Promise<DocumentResult | null>
+    request: (job: string) => Promise<DocumentResult | PreviewResult | null>
   ) {
     if (this.state.saving) return
     this.cancel()
+    if (this.state.scene?.selection.guidance) this.clearPair()
     const job = 'viewer-' + Date.now() + '-' + ++this.serial
-    this.set({ job, stage, error: null, notice: null, repairFailed: false })
+    this.set({ job, stage, error: null, notice: null, refusal: null })
     try {
       const result = await request(job)
       if (job !== this.state.job || !result) return
       const previewing = action === 'preview'
-      const model = prepare(result)
+      let document: DocumentResult
+      if ('source' in result) {
+        const model = this.state.scene?.model
+        if (!previewing || !model || result.source !== model.id || !!result.candidate === !!result.refusal)
+          throw Error('The repair result does not match this model. Try previewing again.')
+        if (result.refusal) {
+          this.set({ refusal: checkedRefusal(result.refusal, model) })
+          return
+        }
+        document = result.candidate!
+      } else document = result
+      const model = prepare(document)
       const selection = initialSelection(model)
       if (!previewing) {
         this.set({
@@ -288,7 +352,7 @@ export class Inspector {
         },
       })
     } catch (error) {
-      if (job === this.state.job) this.set({ error: message(error), repairFailed: action === 'preview' })
+      if (job === this.state.job) this.set({ error: message(error) })
     } finally {
       if (job === this.state.job) this.set({ job: null, stage: '' })
     }
@@ -297,7 +361,7 @@ export class Inspector {
   drop(files: FileList) {
     if (files.length === 1) return this.load(files[0])
     this.dismiss()
-    this.set({ error: 'Drop one STL at a time.', notice: null, repairFailed: false })
+    this.set({ error: 'Drop one STL at a time.', notice: null, refusal: null })
   }
 
   load(source: Source) {
@@ -331,7 +395,9 @@ export class Inspector {
     if (!scene || preview) return
     return this.run('preview', 'Preparing repair…', (job) => {
       const bridge = this.bridge()
-      return bridge.Preview(job, scene.model.id, format)
+      return bridge.PreviewGuided
+        ? bridge.PreviewGuided(job, scene.model.id, format)
+        : bridge.Preview(job, scene.model.id, format)
     })
   }
 
@@ -362,7 +428,7 @@ export class Inspector {
       stage,
       error: null,
       notice: null,
-      repairFailed: false,
+      refusal: null,
       ...update({ status: 'running' }, model.id),
     })
     let outcome: CheckState<T>
@@ -374,6 +440,23 @@ export class Inspector {
     }
     if (this.state.job !== token || this.state.scene?.model !== model) return
     this.set({ job: null, stage: '', ...update(outcome, model.id) })
+  }
+
+  focusGuidance(index: number) {
+    const { scene, refusal, job } = this.state
+    const location = refusal?.locations[index]
+    if (!scene || !location || job) return
+    const { selection, camera } = scene
+    this.updateScene({
+      selection: {
+        kind: null,
+        area: 0,
+        edge: null,
+        guidance: { index, location },
+        previous: selection.previous ?? selection,
+      },
+      ...focusAt(camera, bounds(location.points)),
+    })
   }
 
   focusPair(index: number) {
@@ -465,7 +548,7 @@ export class Inspector {
       const { path, warning } = await this.bridge().Save(preview.candidate.id)
       if (path) this.set({ notice: 'Saved repaired copy to ' + path, warning: warning ?? null })
     } catch (error) {
-      this.set({ error: message(error) })
+      this.set({ error: message(error) + ' Try saving to a new filename in a writable folder.' })
     } finally {
       this.set({ saving: false })
     }
@@ -495,6 +578,7 @@ export class Inspector {
       s.kind === t.kind &&
       s.intersection === t.intersection &&
       s.shell === t.shell &&
+      s.guidance === t.guidance &&
       s.component === t.component &&
       s.area === t.area &&
       s.edge === t.edge

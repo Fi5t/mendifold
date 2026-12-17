@@ -121,6 +121,11 @@ export function passed(model: Model) {
 }
 
 export type Pair = [number, number]
+export interface RepairLocation {
+  kind: 'point' | 'edge' | 'face' | 'region'
+  record: number
+  points: Point[]
+}
 
 export type Selection = {
   kind: Kind | null
@@ -129,6 +134,7 @@ export type Selection = {
   component?: number
   intersection?: { index: number; drawable: Pair }
   shell?: { index: number; drawable: number[] }
+  guidance?: { index: number; location: RepairLocation }
   previous?: Selection
 }
 export function initialSelection(model: Model): Selection {

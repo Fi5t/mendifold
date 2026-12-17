@@ -84,6 +84,10 @@ func (t *boundsTree) overlaps(ctx context.Context, boxes []bounds, b bounds, vis
 }
 
 func checkContacts(ctx context.Context, facets []facet, changed []bool) (int, error) {
+	return checkCandidateContacts(ctx, facets, changed, nil, nil)
+}
+
+func checkCandidateContacts(ctx context.Context, facets []facet, changed []bool, input []facet, c *candidate) (int, error) {
 	editedAny := false
 	for _, edited := range changed {
 		if err := ctx.Err(); err != nil {
@@ -134,7 +138,14 @@ func checkContacts(ctx context.Context, facets []facet, changed []bool) (int, er
 			return count, err
 		}
 		if !ok {
-			return count, fmt.Errorf("unexpected contact involving serialized output facets %d and %d", i, conflict)
+			why := fmt.Sprintf("the proposed edit leaves an unexpected contact between output faces %d and %d", i, conflict)
+			var locations []Location
+			if c != nil {
+				locations = c.sourceLocations(input, i, conflict)
+			} else {
+				why += ". No source locations are available without a repair plan"
+			}
+			return count, refuse("verify", "forbidden_contact", why, "Inspect the contact in the source editor and separate the surfaces before retrying", locations...)
 		}
 	}
 	return count, nil

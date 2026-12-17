@@ -147,6 +147,20 @@ export function drawOverlay(
     }
   }
   const markers: Marker[] = []
+  if (overlay && scene.selection.guidance) {
+    const { kind, points } = scene.selection.guidance.location
+    const color = kind === 'region' ? '#42d9ff' : '#ffb328'
+    if (points.length > 1) outlinePoints(points, color, true)
+    if (points.length <= 2) {
+      for (const point of points) {
+        const p = project(point)
+        const behind = hidden(p)
+        if (behind && !xr) continue
+        ring(p[0], p[1], kind === 'point' ? 10 : 5, color, '#202b39', 2, behind)
+        if (kind === 'point') ring(p[0], p[1], 3, '#202b39', '#fff', 1)
+      }
+    }
+  }
   if (overlay && scene.selection.intersection) {
     const [first, second] = scene.selection.intersection.drawable
     outline(model.faces[first].ids, '#ffb328', true)

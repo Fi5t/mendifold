@@ -107,7 +107,7 @@ try {
   await page.getByText('open.stl').waitFor()
   await expect('#issue-open',/3/)
   await page.click('#repair')
-  await button('Focus remaining issue').click()
+  await page.click('#focus-guidance')
   assert.equal(await page.locator('#save').count(),0)
   const faces=['021','013','123','203'].map(ids=>'facet normal 0 0 0 outer loop '+[...ids].map(i=>'vertex '+['0 0 0','1 0 0','0 1 0','0 0 1'][i]).join(' ')+' endloop endfacet')
   await drop('solid\n'+faces.join('\n')+'\nendsolid','tiny.stl')

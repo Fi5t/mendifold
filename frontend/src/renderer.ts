@@ -114,7 +114,8 @@ export function renderer(
         if (
           scene.overlay &&
           (scene.selection.kind ||
-            scene.selection.intersection) &&
+            scene.selection.intersection ||
+            scene.selection.guidance) &&
           !hidden
         )
           hidden = visibility.build(model, view)

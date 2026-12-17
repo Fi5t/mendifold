@@ -77,7 +77,8 @@ type scaledSheetMeasure struct {
 	area, volume float64
 }
 
-func measureScaledSheet(ctx context.Context, facets []facet, ids []int) (scaledSheetMeasure, error) {
+func measureScaledSheet(ctx context.Context, plan *candidate, ids []int) (scaledSheetMeasure, error) {
+	facets := plan.facets
 	origin := facets[ids[0]].p[0]
 	box := pointBounds(origin)
 	for _, id := range ids {
@@ -90,7 +91,8 @@ func measureScaledSheet(ctx context.Context, facets []facet, ids []int) (scaledS
 	}
 	diagonal := box.diagonal()
 	if !finite(diagonal) || diagonal <= 0 {
-		return scaledSheetMeasure{}, fmt.Errorf("closed patch diagonal is outside the supported numeric range")
+		return scaledSheetMeasure{}, refuse("discard", "patch_range",
+			"closed patch diagonal is outside the supported numeric range. Sheet bounds do not isolate a source location", inspectPatch)
 	}
 	_, exponent := math.Frexp(diagonal)
 	difference := func(a, b point) point {
@@ -105,7 +107,9 @@ func measureScaledSheet(ctx context.Context, facets []facet, ids []int) (scaledS
 		normal := cross(difference(b, a), difference(c, a))
 		facetArea := magnitude(normal) * .5
 		if facetArea == 0 {
-			return scaledSheetMeasure{}, fmt.Errorf("closed patch area cannot be established at the sheet scale")
+			return scaledSheetMeasure{}, refuse("discard", "patch_range",
+				"closed patch area cannot be established at the sheet scale",
+				inspectPatch, location("face", plan.source[id], a, b, c))
 		}
 		area.add(facetArea)
 		volume.add(dot(difference(a, origin), normal) / 6)
@@ -195,7 +199,9 @@ func prepareRepair(ctx context.Context, input []facet, format encoding) (candida
 		c.facets = append(c.facets, input[i])
 	}
 	if len(c.facets) == 0 {
-		return c, fmt.Errorf("no positive-area facets remain")
+		return c, refuse("cleanup", "no_surface",
+			"All faces are flat, so no positive-area facets remain. There is no surviving surface to mark a location on",
+			"Restore faces with positive area in the source model and export it again")
 	}
 	t, err = newTopology(ctx, c.facets)
 	if err != nil {
@@ -205,7 +211,7 @@ func prepareRepair(ctx context.Context, input []facet, format encoding) (candida
 	if err != nil {
 		return c, err
 	}
-	if err := orient(ctx, c.facets, t); err != nil {
+	if err := orient(ctx, &c, t); err != nil {
 		return c, err
 	}
 	if err := splitResidual(ctx, &c, t, discarded, format); err != nil {
@@ -214,15 +220,20 @@ func prepareRepair(ctx context.Context, input []facet, format encoding) (candida
 	return c, nil
 }
 
-func orient(ctx context.Context, facets []facet, t topology) error {
+func orient(ctx context.Context, c *candidate, t topology) error {
+	facets := c.facets
 	assigned := make([]bool, len(facets))
 	flip := make([]bool, len(facets))
 	for _, e := range t.edges {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if len(t.incident[e]) == 1 {
-			return fmt.Errorf("boundary edges remain; open surfaces are unsupported")
+		if uses := t.incident[e]; len(uses) == 1 {
+			record := c.source[uses[0].face]
+			a, b := t.points[e[0]], t.points[e[1]]
+			return refuse("orient", "open_boundary",
+				"Only one face remains on this edge after cleanup. Reversing faces cannot close the open boundary",
+				"If the opening is unintended, close it in a mesh editor and retry", location("edge", record, a, b))
 		}
 	}
 	for start := range facets {
@@ -258,7 +269,10 @@ func orient(ctx context.Context, facets []facet, t topology) error {
 					flip[b.face] = want
 					queue = append(queue, b.face)
 				} else if flip[b.face] != want {
-					return fmt.Errorf("edge-connected region cannot be oriented consistently")
+					return refuse("orient", "winding_conflict",
+						"this edge-connected region cannot be oriented consistently",
+						"Check the surface winding and connectivity around this edge in the source editor",
+						location("edge", c.source[i], t.points[e[0]], t.points[e[1]]), location("edge", c.source[b.face], t.points[e[0]], t.points[e[1]]))
 				}
 			}
 		}
@@ -292,6 +306,12 @@ type sheet struct {
 	closed     bool
 	attachment []edge
 	parents    map[int]bool
+}
+
+const inspectPatch = "Inspect the attached sheets in the source editor and separate any shells that should remain independent"
+
+func discardLimit(why string) error {
+	return refuse("discard", "discard_limit", why+". The combined patch total has no single source location", inspectPatch)
 }
 
 func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, error) {
@@ -365,13 +385,20 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 		m, ok := measures[id]
 		if !ok {
 			var err error
-			m, err = measureScaledSheet(ctx, c.facets, sheets[id].faces)
+			m, err = measureScaledSheet(ctx, c, sheets[id].faces)
 			if err != nil {
 				return m, err
 			}
 			measures[id] = m
 		}
 		return m, nil
+	}
+	// Point to a real incident record even if the first face of the sheet
+	// does not itself contain the attachment.
+	patchFailure := func(cause, why string, e edge) error {
+		id := c.source[t.incident[e][0].face]
+		a, b := t.points[e[0]], t.points[e[1]]
+		return refuse("discard", cause, why, inspectPatch, location("edge", id, a, b))
 	}
 	faceCount := 0
 	for _, root := range roots {
@@ -403,7 +430,7 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				return nil, fmt.Errorf("closed patch ownership: cannot establish the area of an attached sheet")
+				return nil, patchFailure("patch_range", "closed patch ownership: cannot establish the area of an attached sheet", s.attachment[0])
 			}
 			if m.areaRatio(p) > 1 {
 				parents = append(parents, id)
@@ -413,7 +440,7 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 			continue
 		}
 		if len(parents) != 1 || len(s.parents) != 1 {
-			return nil, fmt.Errorf("ambiguous closed patch ownership at source face %d", c.source[s.faces[0]])
+			return nil, patchFailure("patch_ownership", fmt.Sprintf("ambiguous closed patch ownership at source face %d", c.source[s.faces[0]]), s.attachment[0])
 		}
 		parent := parents[0]
 		m, err := measureSheet(parent)
@@ -426,7 +453,7 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 			}
 			uses := t.incident[e]
 			if len(uses) != 4 {
-				return nil, fmt.Errorf("patch attachment does not leave two opposed uses")
+				return nil, patchFailure("patch_attachment", "patch attachment does not leave two opposed uses", e)
 			}
 			var remaining []edgeUse
 			for _, u := range uses {
@@ -438,7 +465,7 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 				}
 			}
 			if len(remaining) != 2 || remaining[0].forward == remaining[1].forward {
-				return nil, fmt.Errorf("patch attachment does not leave two opposed uses")
+				return nil, patchFailure("patch_attachment", "patch attachment does not leave two opposed uses", e)
 			}
 		}
 		r := patchRecord{
@@ -452,16 +479,16 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 		}
 		switch {
 		case len(s.faces) > maxPatchFaces:
-			return nil, fmt.Errorf("closed patch ownership: face-count guard (%d > %d)", len(s.faces), maxPatchFaces)
+			return nil, patchFailure("patch_limit", fmt.Sprintf("closed patch ownership: face-count guard (%d > %d)", len(s.faces), maxPatchFaces), s.attachment[0])
 		case !(r.ExtentRatio <= maxPatchExtent):
-			return nil, fmt.Errorf("closed patch ownership: extent guard (%.9g > %g)", r.ExtentRatio, maxPatchExtent)
+			return nil, patchFailure("patch_limit", fmt.Sprintf("closed patch ownership: extent guard (%.9g > %g)", r.ExtentRatio, maxPatchExtent), s.attachment[0])
 		case !(r.AreaRatio <= maxPatchArea):
-			return nil, fmt.Errorf("closed patch ownership: area guard (%.9g > %g)", r.AreaRatio, maxPatchArea)
+			return nil, patchFailure("patch_limit", fmt.Sprintf("closed patch ownership: area guard (%.9g > %g)", r.AreaRatio, maxPatchArea), s.attachment[0])
 		case !(r.VolumeRatio <= maxPatchVolume):
-			return nil, fmt.Errorf("closed patch ownership: volume guard (%.9g > %g)", r.VolumeRatio, maxPatchVolume)
+			return nil, patchFailure("patch_limit", fmt.Sprintf("closed patch ownership: volume guard (%.9g > %g)", r.VolumeRatio, maxPatchVolume), s.attachment[0])
 		}
 		if removedRoots[parent] || parentRoots[root] {
-			return nil, fmt.Errorf("ambiguous nested patch ownership")
+			return nil, patchFailure("patch_ownership", "ambiguous nested patch ownership", s.attachment[0])
 		}
 		removedRoots[root], parentRoots[parent] = true, true
 		a := parentTotals[parent]
@@ -471,13 +498,13 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 		faceCount += len(s.faces)
 		switch {
 		case len(c.ledger.Patches)+1 > maxDiscardPatches:
-			return nil, fmt.Errorf("aggregate patch discard patch count guard (%d > %d)", len(c.ledger.Patches)+1, maxDiscardPatches)
+			return nil, discardLimit(fmt.Sprintf("aggregate patch discard patch count guard (%d > %d)", len(c.ledger.Patches)+1, maxDiscardPatches))
 		case faceCount > maxDiscardFaces:
-			return nil, fmt.Errorf("aggregate patch discard face count guard (%d > %d)", faceCount, maxDiscardFaces)
+			return nil, discardLimit(fmt.Sprintf("aggregate patch discard face count guard (%d > %d)", faceCount, maxDiscardFaces))
 		case a.area > maxDiscardArea:
-			return nil, fmt.Errorf("aggregate patch discard area guard (%.9g > %g)", a.area, maxDiscardArea)
+			return nil, discardLimit(fmt.Sprintf("aggregate patch discard area guard (%.9g > %g)", a.area, maxDiscardArea))
 		case a.volume > maxDiscardVolume:
-			return nil, fmt.Errorf("aggregate patch discard volume guard (%.9g > %g)", a.volume, maxDiscardVolume)
+			return nil, discardLimit(fmt.Sprintf("aggregate patch discard volume guard (%.9g > %g)", a.volume, maxDiscardVolume))
 		}
 		for _, i := range s.faces {
 			if err := ctx.Err(); err != nil {
@@ -511,7 +538,7 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 					}
 					other := ds.root(u.face)
 					if other != root && !removedRoots[other] && sheets[other].closed {
-						return nil, fmt.Errorf("ambiguous closed patch ownership at source face %d", c.source[s.faces[0]])
+						return nil, patchFailure("patch_ownership", fmt.Sprintf("ambiguous closed patch ownership at source face %d", c.source[s.faces[0]]), e)
 					}
 				}
 			}
@@ -520,10 +547,17 @@ func discardPatches(ctx context.Context, c *candidate, t topology) ([]bool, erro
 	return discarded, nil
 }
 
+const inspectSplit = "Inspect the shared edges and separate the incident sheets in the source editor"
+
 func splitResidual(ctx context.Context, c *candidate, t topology, discarded []bool, format encoding) error {
 	type residual struct {
 		edge edge
 		uses [4]edgeUse
+	}
+	splitFailure := func(cause, why string, e edge, face int) error {
+		id := c.source[face]
+		a, b := t.points[e[0]], t.points[e[1]]
+		return refuse("split", cause, why, inspectSplit, location("edge", id, a, b))
 	}
 	var neighborhood []residual
 	touched := make([]bool, len(t.faces))
@@ -549,7 +583,7 @@ func splitResidual(ctx context.Context, c *candidate, t topology, discarded []bo
 			continue
 		}
 		if count != len(r.uses) {
-			return fmt.Errorf("residual edge with %d uses; expected four", count)
+			return splitFailure("edge_incidence", fmt.Sprintf("residual edge with %d uses; expected four", count), e, r.uses[0].face)
 		}
 		r.edge = e
 		neighborhood = append(neighborhood, r)
@@ -561,10 +595,14 @@ func splitResidual(ctx context.Context, c *candidate, t topology, discarded []bo
 		}
 	}
 	if len(neighborhood) > maxSplitEdges {
-		return fmt.Errorf("residual edge count exceeds split guard (%d > %d)", len(neighborhood), maxSplitEdges)
+		return refuse("split", "split_limit",
+			fmt.Sprintf("residual edge count exceeds split guard (%d > %d)", len(neighborhood), maxSplitEdges)+
+				". The combined split count has no single source location", inspectSplit)
 	}
 	if touchedFaces > maxTouchedFaces {
-		return fmt.Errorf("touched face count exceeds split guard (%d > %d)", touchedFaces, maxTouchedFaces)
+		return refuse("split", "split_limit",
+			fmt.Sprintf("touched face count exceeds split guard (%d > %d)", touchedFaces, maxTouchedFaces)+
+				". The combined split count has no single source location", inspectSplit)
 	}
 
 	// The neighborhood is frozen. Each edge contributes exactly four extra
@@ -610,12 +648,12 @@ func splitResidual(ctx context.Context, c *candidate, t topology, discarded []bo
 			}
 		}
 		if len(forward) != 2 || len(reverse) != 2 || axis == (point{}) {
-			return fmt.Errorf("residual four-use edge lacks opposed pairings")
+			return splitFailure("unpaired_edge", "residual four-use edge lacks opposed pairings", e, r.uses[0].face)
 		}
 		alignment := func(i, j int) float64 { return dot(radial[forward[i]], radial[reverse[j]]) }
 		direct, swapped := alignment(0, 0)+alignment(1, 1), alignment(0, 1)+alignment(1, 0)
 		if math.Abs(direct-swapped) <= 1e-12 {
-			return fmt.Errorf("ambiguous radial pairing at source face %d", c.source[forward[0]])
+			return splitFailure("ambiguous_pairing", fmt.Sprintf("ambiguous radial pairing at source face %d (score gap %g <= 1e-12)", c.source[forward[0]], math.Abs(direct-swapped)), e, forward[0])
 		}
 		if swapped > direct {
 			reverse[0], reverse[1] = reverse[1], reverse[0]
@@ -623,7 +661,7 @@ func splitResidual(ctx context.Context, c *candidate, t topology, discarded []bo
 		for k, i := range forward {
 			j := reverse[k]
 			if radial[i] == (point{}) || radial[j] == (point{}) {
-				return fmt.Errorf("cannot resolve radial direction on residual edge")
+				return splitFailure("radial_direction", "cannot resolve radial direction on residual edge", e, i)
 			}
 			d := add(radial[i], radial[j])
 			if magnitude(d) < 1e-9 {
@@ -647,7 +685,11 @@ func splitResidual(ctx context.Context, c *candidate, t topology, discarded []bo
 				}
 			}
 			if !valid {
-				return fmt.Errorf("split midpoint collision, collapse or displacement after encoding at source faces %d and %d", c.source[i], c.source[j])
+				why := fmt.Sprintf("split midpoint collision, collapse or displacement after encoding "+
+					"(encoding error limit %g model units, midpoint limits %g and %g model units)",
+					limit, 2*limit, 2*encodedLimit)
+				return refuse("split", "midpoint", why, inspectSplit,
+					location("edge", c.source[i], a, b), location("edge", c.source[j], a, b))
 			}
 			used[p] = true
 			id := len(t.points)
@@ -655,7 +697,7 @@ func splitResidual(ctx context.Context, c *candidate, t topology, discarded []bo
 			for _, source := range [2]int{i, j} {
 				pieces, ok := splitFace(bySource[source], e, id)
 				if !ok {
-					return fmt.Errorf("expected unique descendant for source face %d", c.source[source])
+					return splitFailure("descendant", fmt.Sprintf("expected unique descendant for source face %d", c.source[source]), e, source)
 				}
 				bySource[source] = pieces
 			}
@@ -672,7 +714,8 @@ func splitResidual(ctx context.Context, c *candidate, t topology, discarded []bo
 			p := triangle{t.points[f[0]], t.points[f[1]], t.points[f[2]]}
 			if touched[i] {
 				if dot(normal(p), normal(c.facets[i].p)) <= 0 {
-					return fmt.Errorf("split would invert or collapse source face %d", c.source[i])
+					return refuse("split", "split_collapse", "the split would invert or collapse a source face",
+						inspectSplit, location("face", c.source[i], c.facets[i].p[:]...))
 				}
 				c.ledger.Replacements = append(c.ledger.Replacements, replacementRecord{Source: c.source[i], Output: len(out), Geometry: p})
 			}
