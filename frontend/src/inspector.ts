@@ -1,8 +1,86 @@
-import { bounds, fit, focusAt, initialSelection, norm, passed, prepare, vec } from './mesh'
-import type { DocumentResult, Kind, Model, Scene, Selection } from './mesh'
+import {
+  bounds,
+  faceBounds,
+  fit,
+  focusAt,
+  initialSelection,
+  norm,
+  passed,
+  prepare,
+  vec,
+} from './mesh'
+import type { DocumentResult, Kind, Model, Pair, Scene, Selection } from './mesh'
+
+// Go preserves STL order, including duplicate faces, and skips only flat records.
+function drawableLookup({ count, faces, flat_records: flat = [] }: Model) {
+  if (!Array.isArray(flat) || flat.length + faces.length !== count) return null
+  const indices = flat.length ? new Int32Array(count) : null
+  if (indices) {
+    let skipped = 0
+    for (let record = 0; record < count; record++) {
+      if (record === flat[skipped]) {
+        indices[record] = -1
+        skipped++
+      } else indices[record] = record - skipped
+    }
+    // The walk consumes every entry only for strictly increasing, in-range IDs.
+    if (skipped !== flat.length) return null
+  }
+  return (record: number) => {
+    if (!Number.isSafeInteger(record) || record < 0 || record >= count) return -1
+    return indices ? indices[record] : record
+  }
+}
 
 export type Format = '' | 'ascii' | 'binary'
 type Result = Promise<DocumentResult | null>
+
+export interface ScanResult {
+  document: string
+  pairs: number
+  faces: number
+  examples: Pair[]
+  drawable: Pair[]
+}
+
+type CheckState<T> =
+  | { status: 'running' | 'canceled' }
+  | { status: 'failed'; message: string }
+  | { status: 'complete'; result: T }
+
+export type ScanState = CheckState<ScanResult>
+function checkScan(result: ScanResult, model: Model) {
+  const { pairs, faces, examples, drawable } = result
+  const face = drawableLookup(model)
+  const valid = (pair: Pair, count: number) =>
+    Array.isArray(pair) &&
+    pair.length === 2 &&
+    pair.every(Number.isSafeInteger) &&
+    pair[0] >= 0 &&
+    pair[0] < pair[1] &&
+    pair[1] < count
+  if (
+    result.document !== model.id ||
+    !face ||
+    !Number.isSafeInteger(pairs) ||
+    pairs < 0 ||
+    !Number.isSafeInteger(faces) ||
+    faces < (pairs ? 2 : 0) ||
+    faces > Math.min(2 * pairs, model.faces.length) ||
+    !Array.isArray(examples) ||
+    !Array.isArray(drawable) ||
+    examples.length !== Math.min(100, pairs) ||
+    examples.length !== drawable.length ||
+    examples.some(
+      (pair, i) =>
+        !valid(pair, model.count) ||
+        !valid(drawable[i], model.faces.length) ||
+        face(pair[0]) !== drawable[i][0] ||
+        face(pair[1]) !== drawable[i][1]
+    )
+  )
+    throw Error('The scan result does not match this model. Try scanning again.')
+}
 
 export interface Bridge {
   Open(job: string): Result
@@ -10,6 +88,7 @@ export interface Bridge {
   Drop(job: string, token: string): Result
   Import(job: string, name: string, data: string): Result
   Preview(job: string, source: string, format: Format): Result
+  Scan(job: string, document: string): Promise<ScanResult>
   Cancel(job: string): Promise<void>
   Save(candidate: string): Promise<{ path: string; warning?: string }>
 }
@@ -46,6 +125,7 @@ interface Preview {
 }
 
 export interface State {
+  scans: Record<string, ScanState>
   scene: Scene | null
   sample: boolean
   preview: Preview | null
@@ -63,6 +143,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 export class Inspector {
   private state: State = {
+    scans: {},
     scene: null,
     sample: false,
     preview: null,
@@ -105,11 +186,17 @@ export class Inspector {
   }
 
   cancel() {
-    const { job } = this.state
+    const { job, scene, scans } = this.state
     if (!job) return
     const serial = this.serial
     // Invalidate first. Even a rejected Cancel or late successful result is stale.
-    this.set({ job: null, stage: '', notice: 'Canceled.' })
+    const id = scene?.model.id
+    this.set({
+      job: null,
+      stage: '',
+      notice: 'Canceled.',
+      scans: id && scans[id]?.status === 'running' ? { ...scans, [id]: { status: 'canceled' } } : scans,
+    })
     this.reader?.abort()
     void this.bridge()
       .Cancel(job)
@@ -119,7 +206,11 @@ export class Inspector {
       })
   }
 
-  private async run(action: 'load' | 'sample' | 'preview', stage: string, request: (job: string) => Result) {
+  private async run(
+    action: 'load' | 'sample' | 'preview',
+    stage: string,
+    request: (job: string) => Promise<DocumentResult | null>
+  ) {
     if (this.state.saving) return
     this.cancel()
     const job = 'viewer-' + Date.now() + '-' + ++this.serial
@@ -127,11 +218,13 @@ export class Inspector {
     try {
       const result = await request(job)
       if (job !== this.state.job || !result) return
+      const previewing = action === 'preview'
       const model = prepare(result)
       const selection = initialSelection(model)
-      if (action !== 'preview') {
+      if (!previewing) {
         this.set({
           scene: { model, selection, camera: fit(model), overlay: true, xray: false },
+          scans: {},
           preview: null,
           sample: action === 'sample',
         })
@@ -157,8 +250,13 @@ export class Inspector {
         )
       }
       this.set({
-        scene: { ...original, model, selection, overlay: true },
-        preview: { original, candidate: model, before: original.selection, after: selection },
+        scene: { ...original, model, selection, overlay: true, xray: original.xray },
+        preview: {
+          original,
+          candidate: model,
+          before: original.selection,
+          after: selection,
+        },
       })
     } catch (error) {
       if (job === this.state.job) this.set({ error: message(error), repairFailed: action === 'preview' })
@@ -169,6 +267,7 @@ export class Inspector {
 
   drop(files: FileList) {
     if (files.length === 1) return this.load(files[0])
+    this.dismiss()
     this.set({ error: 'Drop one STL at a time.', notice: null, repairFailed: false })
   }
 
@@ -201,9 +300,85 @@ export class Inspector {
   preview(format: Format) {
     const { scene, preview } = this.state
     if (!scene || preview) return
-    return this.run('preview', 'Preparing repair…', (job) =>
-      this.bridge().Preview(job, scene.model.id, format)
+    return this.run('preview', 'Preparing repair…', (job) => {
+      const bridge = this.bridge()
+      return bridge.Preview(job, scene.model.id, format)
+    })
+  }
+
+  scan() {
+    return this.runScan<ScanResult>(
+      'Scanning for intersections…',
+      (state, id) => ({ scans: { ...this.state.scans, [id]: state } }),
+      async (bridge, token, model) => {
+        const result = await bridge.Scan(token, model.id)
+        checkScan(result, model)
+        return result
+      }
     )
+  }
+
+  private async runScan<T>(
+    stage: string,
+    update: (state: CheckState<T>, id: string) => Partial<State>,
+    request: (bridge: Bridge, token: string, model: Model) => Promise<T>
+  ) {
+    const { scene, saving, job } = this.state
+    if (!scene || saving || job) return
+    const { model } = scene
+    const token = 'viewer-' + Date.now() + '-' + ++this.serial
+    this.clearPair()
+    this.set({
+      job: token,
+      stage,
+      error: null,
+      notice: null,
+      repairFailed: false,
+      ...update({ status: 'running' }, model.id),
+    })
+    let outcome: CheckState<T>
+    try {
+      const result = await request(this.bridge(), token, model)
+      outcome = { status: 'complete', result }
+    } catch (error) {
+      outcome = { status: 'failed', message: message(error) }
+    }
+    if (this.state.job !== token || this.state.scene?.model !== model) return
+    this.set({ job: null, stage: '', ...update(outcome, model.id) })
+  }
+
+  focusPair(index: number) {
+    const { scene, scans } = this.state
+    if (!scene) return
+    const scan = scans[scene.model.id]
+    if (scan?.status !== 'complete') return
+    const drawable = scan.result.drawable[index]
+    if (!drawable) return
+    this.focusScan(scene, { intersection: { index, drawable } })
+  }
+
+  private focusScan(
+    scene: Scene,
+    target:
+      { intersection: NonNullable<Selection['intersection']> }
+  ) {
+    const { drawable } = target.intersection
+    const { model, selection } = scene
+    this.updateScene({
+      selection: {
+        kind: null,
+        area: 0,
+        edge: null,
+        ...target,
+        previous: selection.previous ?? selection,
+      },
+      ...focusAt(scene.camera, faceBounds(model, drawable)),
+    })
+  }
+
+  clearPair() {
+    const previous = this.state.scene?.selection.previous
+    if (previous) this.updateScene({ selection: previous })
   }
 
   compare(after: boolean) {
@@ -211,6 +386,10 @@ export class Inspector {
     if (!scene || !preview) return
     const wasAfter = scene.model === preview.candidate
     if (wasAfter === after) return
+    if (
+      this.state.scans[scene.model.id]?.status === 'running'
+    )
+      this.cancel()
     this.set({
       preview: { ...preview, [wasAfter ? 'after' : 'before']: scene.selection },
       scene: {
@@ -224,7 +403,15 @@ export class Inspector {
   back() {
     const { preview, saving, job } = this.state
     if (!preview || saving || job) return
-    this.set({ scene: preview.original, preview: null, error: null, notice: null })
+    const scans = { ...this.state.scans }
+    delete scans[preview.candidate.id]
+    const original = preview.original
+    const previous = original.selection.previous
+    // A rescan during comparison may have invalidated the prior highlight.
+    const scan = scans[original.model.id]
+    const stale = scan?.status !== 'complete'
+    const scene = previous && stale ? { ...original, selection: previous } : original
+    this.set({ scene, preview: null, scans, error: null, notice: null })
   }
 
   async save() {
@@ -263,6 +450,7 @@ export class Inspector {
       scene.overlay === next.overlay &&
       scene.xray === next.xray &&
       s.kind === t.kind &&
+      s.intersection === t.intersection &&
       s.area === t.area &&
       s.edge === t.edge
     if (cameraOnly && next.camera === a) return
@@ -275,7 +463,11 @@ export class Inspector {
     const box = model.areas[kind][area]
     if (!box) return
     this.updateScene({
-      selection: { kind, area, edge: null },
+      selection: {
+        kind,
+        area,
+        edge: null,
+      },
       ...(camera.z > 1.5
         ? focusAt(camera, box)
         : { overlay: true, camera: { ...camera, x: 0, y: 0, z: 1, at: model.mid } }),
@@ -293,7 +485,7 @@ export class Inspector {
     const { kind, area } = scene.selection
     const item = edge === null ? null : scene.model.areas[kind][area].list[edge]
     this.updateScene({
-      selection: { kind, area, edge },
+      selection: { ...scene.selection, edge },
       ...(item && focus ? focusAt(scene.camera, bounds(item.ids.map((id) => scene.model.points[id]))) : {}),
     })
   }

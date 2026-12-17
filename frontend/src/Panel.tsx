@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from './Icon'
 import type { Format, Inspector, State } from './inspector'
 import { checks, kinds, norm, number, passed, plural, vec } from './mesh'
@@ -28,7 +28,11 @@ function Compare({ ui, state }: Props) {
         <button id="before" aria-pressed={!after} onClick={() => ui.compare(false)}>
           Original
         </button>
-        <button id="after" aria-pressed={after} onClick={() => ui.compare(true)}>
+        <button
+          id="after"
+          aria-pressed={after}
+          onClick={() => ui.compare(true)}
+        >
           Repaired
         </button>
       </div>
@@ -80,19 +84,25 @@ function Navigation({
   total,
   unit,
   pick,
+  id,
 }: {
   index: number
   total: number
   unit: string
   pick: (i: number) => void
+  id?: string
 }) {
   if (total <= 1) return null
   return (
     <span className="nav">
-      <button aria-label={'Previous ' + unit} onClick={() => pick((index + total - 1) % total)}>
+      <button
+        id={id && id + '-prev'}
+        aria-label={'Previous ' + unit}
+        onClick={() => pick((index + total - 1) % total)}
+      >
         <Icon name="prev" />
       </button>
-      <button aria-label={'Next ' + unit} onClick={() => pick((index + 1) % total)}>
+      <button id={id && id + '-next'} aria-label={'Next ' + unit} onClick={() => pick((index + 1) % total)}>
         <Icon name="next" />
       </button>
     </span>
@@ -201,6 +211,89 @@ function AllChecks({ scene }: { scene: Scene }) {
   )
 }
 
+function Intersections({ ui, state }: Props) {
+  const { model, selection } = state.scene!
+  const scan = state.scans[model.id]
+  const result = scan?.status === 'complete' && scan.result.document === model.id ? scan.result : null
+  const busy = !!state.job || state.saving || scan?.status === 'running'
+  const focused = selection.intersection
+  const index = focused?.index ?? 0
+  const pair = result?.examples[index]
+  const focusButton = useRef<HTMLButtonElement>(null)
+  let status = 'Not scanned'
+  if (scan?.status === 'running') status = 'Scanning…'
+  if (scan?.status === 'canceled') status = 'Scan canceled'
+  if (scan?.status === 'failed') status = 'Scan failed. ' + scan.message
+  if (result) status = plural(result.pairs, 'pair') + ' · ' + plural(result.faces, 'face')
+
+  return (
+    <section className="intersections" aria-label="Self-intersections">
+      <div className="row">
+        <div>
+          <b>Self-intersections</b>
+          <p role="status" aria-atomic="true">
+            <span className="sr-only">Self-intersections. </span>
+            {scan?.status === 'failed' || result?.pairs ? <Icon name="error" color="var(--red)" /> : null}
+            {status}
+          </p>
+        </div>
+        <button
+          id="scan"
+          aria-label={
+            (result ? 'Scan again' : 'Scan') +
+            ' for self-intersections'
+          }
+          aria-disabled={busy}
+          onClick={() => {
+            if (busy) return
+            ui.scan()
+          }}
+        >
+          {result ? 'Scan again' : 'Scan'}
+        </button>
+      </div>
+      {result && pair && (
+        <>
+          {result.pairs > result.examples.length && (
+            <p>
+              First {number(result.examples.length)} of {number(result.pairs)} pairs available for review.
+            </p>
+          )}
+          <p role="status" aria-atomic="true">
+            Example {number(index + 1)} of {number(result.examples.length)}
+            {focused && ' · Selected'}
+            <br />
+            STL records {number(pair[0])} and {number(pair[1])} (zero-based)
+          </p>
+          <div className="row">
+            <button id="focus-pair" ref={focusButton} onClick={() => ui.focusPair(index)}>
+              <Icon name="target" />
+              Focus pair
+            </button>
+            <Navigation
+              index={index}
+              total={result.examples.length}
+              unit="pair"
+              pick={(i) => ui.focusPair(i)}
+            />
+          </div>
+          {focused && (
+            <button
+              className="flat"
+              onClick={() => {
+                ui.clearPair()
+                focusButton.current?.focus({ preventScroll: true })
+              }}
+            >
+              Back to checks
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 export function Panel({ ui, state }: Props) {
   const { scene, preview, job, saving, repairFailed } = state
   const [format, setFormat] = useState<Format>('')
@@ -210,10 +303,12 @@ export function Panel({ ui, state }: Props) {
   useEffect(() => {
     if (pane.current) pane.current.scrollTop = 0
     if (!!previous.current !== !!preview) {
-      document.getElementById(preview ? 'after' : 'repair')?.focus({ preventScroll: true })
+      const target = preview ? 'after' : 'repair'
+      const button = document.getElementById(target) ?? document.getElementById('repair')
+      button?.focus({ preventScroll: true })
     }
     previous.current = preview
-  }, [id, preview])
+  }, [id, preview, repairFailed])
   if (!scene) return null
   const {
     model,
@@ -231,7 +326,6 @@ export function Panel({ ui, state }: Props) {
             {passed(model) && (
               <div className="passed">
                 <Passed />
-                <p>Check overall orientation and self-intersections separately.</p>
               </div>
             )}
           </>
@@ -258,6 +352,7 @@ export function Panel({ ui, state }: Props) {
             </button>
           )
         })}
+        <Intersections ui={ui} state={state} />
         <Location ui={ui} scene={scene} />
         {!preview && <AllChecks scene={scene} />}
         <div className="sr-only" role="status">
@@ -271,13 +366,21 @@ export function Panel({ ui, state }: Props) {
               number(area + 1) +
               ' of ' +
               number(model.areas[kind].length)
-            : 'Edge checks passed.'}
+            : !repairFailed &&
+              !scene.selection.intersection &&
+              passed(model) &&
+              'Edge checks passed.'}
         </div>
       </div>
       <div id="actions">
         {preview ? (
           <>
-            <button id="save" className="primary" disabled={busy} onClick={() => ui.save()}>
+            <button
+              id="save"
+              className="primary"
+              disabled={busy}
+              onClick={() => ui.save()}
+            >
               <Icon name="save" />
               {saving ? 'Saving…' : 'Save repaired copy'}
             </button>

@@ -51,6 +51,7 @@ function setup(overrides: Partial<Bridge> = {}) {
     Import: async () => file(),
     Drop: async () => file(),
     Preview: async () => file('candidate', 2, true),
+    Scan: async (_, document) => ({ document, pairs: 0, faces: 0, examples: [], drawable: [] }),
     Save: async () => ({ path: '' }),
     Cancel: async () => {},
     ...overrides,

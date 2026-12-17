@@ -170,6 +170,33 @@ hr {
   min-height: 29px;
   border-radius: 6px;
 }
+.intersections {
+  margin-top: 14px;
+}
+.intersections {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.intersections > .row {
+  justify-content: space-between;
+}
+.intersections .row p {
+  margin-top: 0;
+}
+.intersections p svg {
+  width: 15px;
+  height: 15px;
+  vertical-align: text-bottom;
+  margin-right: 4px;
+}
+.intersections p + .row {
+  margin-top: 8px;
+}
+#scan[aria-disabled='true'],
+#repair[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.45;
+}
 #locate {
   width: 100%;
   margin-top: 15px;

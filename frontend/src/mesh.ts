@@ -16,6 +16,7 @@ export interface Finding {
 export interface Mesh {
   points: Point[]
   faces: { ids: number[]; normal: Point }[]
+  flat_records?: number[]
   count: number
   binary: boolean
   groups: Record<Kind, Finding[]>
@@ -105,7 +106,15 @@ export function passed(model: Model) {
   return model.assessment.edge_valid && kinds.every((k) => k === 'contact' || !model.groups[k].length)
 }
 
-export type Selection = { kind: Kind | null; area: number; edge: number | null }
+export type Pair = [number, number]
+
+export type Selection = {
+  kind: Kind | null
+  area: number
+  edge: number | null
+  intersection?: { index: number; drawable: Pair }
+  previous?: Selection
+}
 export function initialSelection(model: Model): Selection {
   return { kind: kinds.find((k) => model.groups[k].length) ?? null, area: 0, edge: null }
 }
@@ -120,6 +129,13 @@ export interface Scene {
   camera: Camera
   overlay: boolean
   xray: boolean
+}
+
+export function faceBounds(model: Model, drawable: number[]) {
+  function* points() {
+    for (const face of drawable) for (const id of model.faces[face].ids) yield model.points[id]
+  }
+  return bounds(points())
 }
 
 export function focusAt(camera: Camera, box: Box) {

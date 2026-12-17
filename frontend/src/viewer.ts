@@ -111,7 +111,47 @@ export function drawOverlay(
     ctx.stroke()
     ctx.setLineDash([])
   }
+  function outline(ids: number[], color: string, chosen: boolean) {
+    outlinePoints(
+      ids.map((j) => model.points[j]),
+      color,
+      chosen
+    )
+  }
+  function outlinePoints(points: Point[], color: string, chosen: boolean) {
+    const ps = points.map((p) => project(p))
+    for (let j = 0; j < (ps.length === 2 ? 1 : ps.length); j++) {
+      const segment = clipSegment(ps[j], ps[(j + 1) % ps.length], w, h, 5)
+      if (!segment) continue
+      const [a, b] = segment
+      const dist = Math.hypot(a[0] - b[0], a[1] - b[1])
+      const steps = clamp(Math.ceil(dist / 3), 1, 1200)
+      let start = a,
+        occluded
+      for (let k = 0; k <= steps; k++) {
+        const q = a.map((v, d) => v + ((b[d] - v) * k) / steps)
+        const now = hidden(q)
+        if (k === 0) {
+          occluded = now
+          continue
+        }
+        if (now !== occluded || k === steps) {
+          if (!occluded || xr) {
+            line(start, q, chosen ? '#202b39' : '#fff', chosen ? 7 : 5, occluded)
+            line(start, q, color, chosen ? 4 : 3, occluded)
+          }
+          start = q
+          occluded = now
+        }
+      }
+    }
+  }
   const markers: Marker[] = []
+  if (overlay && scene.selection.intersection) {
+    const [first, second] = scene.selection.intersection.drawable
+    outline(model.faces[first].ids, '#ffb328', true)
+    outline(model.faces[second].ids, '#42d9ff', true)
+  }
   if (overlay && kind) {
     const areas = model.areas[kind],
       color = kind === 'contact' ? '#ae6200' : '#ec3927'
@@ -132,33 +172,8 @@ export function drawOverlay(
       }
       if (kind === 'contact' || (!active && box.diam * scale < 6)) return
       for (const e of box.list) {
-        const ps = e.ids.map((j) => project(model.points[j]))
-        for (let j = 0; j < (ps.length === 2 ? 1 : ps.length); j++) {
-          const segment = clipSegment(ps[j], ps[(j + 1) % ps.length], w, h, 5)
-          if (!segment) continue
-          const [a, b] = segment
-          const dist = Math.hypot(a[0] - b[0], a[1] - b[1])
-          const steps = clamp(Math.ceil(dist / 3), 1, 1200)
-          let start = a,
-            occluded
-          for (let k = 0; k <= steps; k++) {
-            const q = a.map((v, d) => v + ((b[d] - v) * k) / steps)
-            const now = hidden(q)
-            if (k === 0) {
-              occluded = now
-              continue
-            }
-            if (now !== occluded || k === steps) {
-              if (!occluded || xr) {
-                const chosen = active && edge !== null && current.list[edge] === e
-                line(start, q, chosen ? '#202b39' : '#fff', chosen ? 7 : 5, occluded)
-                line(start, q, chosen ? '#ffb328' : color, chosen ? 4 : 3, occluded)
-              }
-              start = q
-              occluded = now
-            }
-          }
-        }
+        const chosen = active && edge !== null && current.list[edge] === e
+        outline(e.ids, chosen ? '#ffb328' : color, chosen)
       }
     })
     for (const { cx, cy, i, behind, active } of visible.sort((a, b) => Number(a.active) - Number(b.active))) {

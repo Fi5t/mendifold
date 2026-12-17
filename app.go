@@ -104,6 +104,10 @@ func (a *App) Cancel(job string) {
 func (a *App) begin(job string) *operation {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.beginLocked(job)
+}
+
+func (a *App) beginLocked(job string) *operation {
 	if a.active != nil {
 		a.active.cancel()
 	}
@@ -306,6 +310,62 @@ func (a *App) Preview(job, source, format string) (*Document, error) {
 	}
 	name := strings.TrimSuffix(s.name, filepath.Ext(s.name)) + "-repaired.stl"
 	return a.commit(op, snapshot{name: name, data: data}, view, source)
+}
+
+type ScanResult struct {
+	Document string   `json:"document"`
+	Pairs    uint64   `json:"pairs"`
+	Faces    int      `json:"faces"`
+	Examples [][2]int `json:"examples"`
+	Drawable [][2]int `json:"drawable"`
+}
+
+// Scan reads an existing snapshot without installing a document or consuming
+// the rollback point used by loads and repair previews.
+func (a *App) Scan(job, document string) (*ScanResult, error) {
+	stage := "Checking the whole mesh for intersections…"
+	return readScan(a, job, document, stage, func(ctx context.Context, data []byte) (*ScanResult, error) {
+		hits, drawable, err := mesh.ScanView(ctx, data)
+		if err != nil {
+			return nil, err
+		}
+		return &ScanResult{
+			Document: document, Pairs: hits.Pairs, Faces: hits.Faces,
+			Examples: hits.Examples, Drawable: drawable,
+		}, nil
+	})
+}
+
+// Resolve both scan types against an immutable snapshot and check its
+// lifetime again before exposing any measurements to the viewer.
+func readScan[T any](a *App, job, document, stage string, scan func(context.Context, []byte) (*T, error)) (*T, error) {
+	a.mu.Lock()
+	s := a.source
+	if document == a.candidate.id {
+		s = a.candidate
+	}
+	if job == "" || document == "" || document != s.id {
+		a.mu.Unlock()
+		return nil, errors.New("select the current model before scanning")
+	}
+	op := a.beginLocked(job)
+	a.mu.Unlock()
+	defer a.finish(op)
+
+	a.progress(job, stage)
+	result, err := scan(op.ctx, s.data)
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := op.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if a.source.id != document && a.candidate.id != document {
+		return nil, errors.New("model changed during scan")
+	}
+	return result, nil
 }
 
 type SaveResult struct {

@@ -10,6 +10,8 @@ import (
 // which occur in Groups.Flat but never in Faces. The desktop app enforces
 // its own limits on coordinate magnitude and triangle count.
 type View struct {
+	FlatRecords []int `json:"flat_records,omitempty"`
+
 	Points     [][]float64 `json:"points"`
 	Faces      []Face      `json:"faces"`
 	Count      int         `json:"count"`
@@ -54,7 +56,9 @@ func (t topology) view(ctx context.Context, in Input) (View, error) {
 		if err := ctx.Err(); err != nil {
 			return View{}, err
 		}
-		if !t.degenerate[i] {
+		if t.degenerate[i] {
+			v.FlatRecords = append(v.FlatRecords, i)
+		} else {
 			n := normal(in.facets[i].p)
 			v.Faces = append(v.Faces, Face{IDs: t.faces[i][:], Normal: n[:]})
 		}
@@ -84,6 +88,46 @@ func Inspect(ctx context.Context, data []byte) (View, error) {
 		return View{}, err
 	}
 	return t.view(ctx, in)
+}
+
+// ScanView returns the CLI scan plus the matching indices in View.Faces.
+func ScanView(ctx context.Context, data []byte) (Intersections, [][2]int, error) {
+	in, err := Parse(ctx, data)
+	if err != nil {
+		return Intersections{}, nil, err
+	}
+	hits, err := in.Intersections(ctx)
+	if err != nil {
+		return Intersections{}, nil, err
+	}
+	drawable := make([][2]int, len(hits.Examples))
+	if len(drawable) == 0 {
+		return hits, drawable, nil
+	}
+	// View.Faces retains duplicate records and omits only degenerate ones.
+	// Map the bounded set of example IDs without rebuilding the topology.
+	indices := make(map[int]int, 2*len(drawable))
+	last := 0
+	for _, pair := range hits.Examples {
+		indices[pair[0]], indices[pair[1]] = 0, 0
+		last = max(last, pair[1])
+	}
+	next := 0
+	for id, f := range in.facets[:last+1] {
+		if err := ctx.Err(); err != nil {
+			return Intersections{}, nil, err
+		}
+		if _, needed := indices[id]; needed {
+			indices[id] = next
+		}
+		if normal(f.p) != (point{}) {
+			next++
+		}
+	}
+	for i, pair := range hits.Examples {
+		drawable[i] = [2]int{indices[pair[0]], indices[pair[1]]}
+	}
+	return hits, drawable, nil
 }
 
 // Preview repairs without publishing. An empty format preserves the encoding.

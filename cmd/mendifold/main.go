@@ -13,16 +13,19 @@ import (
 )
 
 const usage = `Usage:
-  mendifold inspect [--json] INPUT.stl
+  mendifold inspect [--deep] [--json] INPUT.stl
   mendifold repair --output OUTPUT.stl [--format binary|ascii] [--json] INPUT.stl
   mendifold --help
   mendifold --version
+
+  --deep  Scan for intersecting faces. Exit status still reflects edge checks.
 `
 
 type options struct {
 	command, input, output string
 	format                 string
 	json                   bool
+	deep                   bool
 }
 
 func parseOptions(args []string) (options, error) {
@@ -46,6 +49,11 @@ func parseOptions(args []string) (options, error) {
 			}
 			seen[key] = true
 			switch key {
+			case "--deep":
+				if o.command != "inspect" || hasValue {
+					return o, fmt.Errorf("%s takes no value and is only valid for inspect", key)
+				}
+				o.deep = true
 			case "--json":
 				if hasValue {
 					return o, fmt.Errorf("--json takes no value")
@@ -93,13 +101,14 @@ func parseOptions(args []string) (options, error) {
 }
 
 type report struct {
-	SchemaVersion int              `json:"schema_version"`
-	Status        string           `json:"status"`
-	InputFormat   string           `json:"input_format"`
-	Before        mesh.Assessment  `json:"before"`
-	After         *mesh.Assessment `json:"after"`
-	Output        *string          `json:"output"`
-	Reason        *string          `json:"reason"`
+	SchemaVersion int                 `json:"schema_version"`
+	Status        string              `json:"status"`
+	InputFormat   string              `json:"input_format"`
+	Before        mesh.Assessment     `json:"before"`
+	After         *mesh.Assessment    `json:"after"`
+	Output        *string             `json:"output"`
+	Reason        *string             `json:"reason"`
+	Intersections *mesh.Intersections `json:"intersections,omitempty"`
 }
 
 func printReport(w io.Writer, jsonOutput bool, r report) error {
@@ -113,6 +122,12 @@ func printReport(w io.Writer, jsonOutput bool, r report) error {
 	if _, err := fmt.Fprintf(w, "%s (%s input): %d triangles, %d vertices, %d boundary edges, %d overincident edges, %d winding conflicts, %d duplicates, %d degenerates, %d disconnected vertex links, %d edge-connected components, %d stored normal mismatches\n",
 		r.Status, r.InputFormat, a.Triangles, a.Vertices, a.BoundaryEdges, a.OverincidentEdges, a.InconsistentWindingEdges, a.DuplicateFaces, a.DegenerateFaces, a.DisconnectedVertexLinks, a.EdgeConnectedComponents, a.StoredNormalMismatches); err != nil {
 		return err
+	}
+	if hits := r.Intersections; hits != nil {
+		_, err := fmt.Fprintf(w, "Intersecting face pairs: %d, affected faces: %d\n", hits.Pairs, hits.Faces)
+		if err != nil {
+			return err
+		}
 	}
 	if r.Reason != nil {
 		_, err := fmt.Fprintln(w, *r.Reason)
@@ -129,45 +144,64 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return runWithPublisher(args, stdout, stderr, mesh.NewPublisher())
 }
 
+type command struct {
+	stdout, stderr io.Writer
+	publisher      mesh.Publisher
+}
+
+func (cmd command) fail(code int, err error) int {
+	_, _ = fmt.Fprintln(cmd.stderr, err)
+	return code
+}
+
 func runWithPublisher(args []string, stdout, stderr io.Writer, publisher mesh.Publisher) int {
-	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintln(stderr, err)
-		return code
-	}
+	cmd := command{stdout: stdout, stderr: stderr, publisher: publisher}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "--version") {
 		text := usage
 		if args[0] == "--version" {
 			text = "mendifold " + version.Version + "\n"
 		}
 		if _, err := io.WriteString(stdout, text); err != nil {
-			return fail(4, err)
+			return cmd.fail(4, err)
 		}
 		return 0
 	}
 	o, err := parseOptions(args)
 	if err != nil {
-		return fail(2, err)
+		return cmd.fail(2, err)
 	}
 	data, err := os.ReadFile(o.input)
 	if err != nil {
-		return fail(4, err)
+		return cmd.fail(4, err)
 	}
 	ctx := context.Background()
 	input, err := mesh.Parse(ctx, data)
 	if err != nil {
-		return fail(2, fmt.Errorf("malformed STL: %w", err))
+		return cmd.fail(2, fmt.Errorf("malformed STL: %w", err))
 	}
 	before, err := input.Assess(ctx)
 	if err != nil {
-		return fail(4, err)
+		return cmd.fail(4, err)
 	}
+	return cmd.complete(ctx, o, input, before)
+}
+
+func (cmd command) complete(ctx context.Context, o options, input mesh.Input, before mesh.Assessment) int {
 	r := report{SchemaVersion: 1, InputFormat: input.Format(), Before: before}
+	if o.deep {
+		hits, err := input.Intersections(ctx)
+		if err != nil {
+			return cmd.fail(4, fmt.Errorf("scan intersections: %w", err))
+		}
+		r.SchemaVersion = 2
+		r.Intersections = &hits
+	}
 	exit := 0
 	switch {
 	case o.command == "repair":
-		result, ioErr := publisher.RepairFile(input, o.output, o.format)
+		result, ioErr := cmd.publisher.RepairFile(input, o.output, o.format)
 		if ioErr != nil {
-			return fail(4, ioErr)
+			return cmd.fail(4, fmt.Errorf("%w. Choose a new output filename in a writable folder and retry", ioErr))
 		}
 		r.After = result.After
 		if result.Unresolved != nil {
@@ -176,7 +210,7 @@ func runWithPublisher(args []string, stdout, stderr io.Writer, publisher mesh.Pu
 		} else {
 			r.Status, r.Output = "repaired", &o.output
 			if result.Warning != "" {
-				_, _ = fmt.Fprintln(stderr, "warning:", result.Warning)
+				_, _ = fmt.Fprintln(cmd.stderr, "warning:", result.Warning)
 			}
 		}
 	case r.Before.EdgeValid:
@@ -184,11 +218,11 @@ func runWithPublisher(args []string, stdout, stderr io.Writer, publisher mesh.Pu
 	default:
 		r.Status, exit = "edge_invalid", 1
 	}
-	if err := printReport(stdout, o.json, r); err != nil {
+	if err := printReport(cmd.stdout, o.json, r); err != nil {
 		if r.Output != nil {
 			err = fmt.Errorf("write assessment after verified STL was already published to %q: %w", *r.Output, err)
 		}
-		return fail(4, err)
+		return cmd.fail(4, err)
 	}
 	return exit
 }

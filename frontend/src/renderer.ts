@@ -93,7 +93,7 @@ export function renderer(
         previous.xray !== scene.xray ||
         wasDark !== dark
       ) {
-        if (scene.overlay && scene.selection.kind && !hidden) hidden = visibility.build(model, view)
+        if (scene.overlay && (scene.selection.kind || scene.selection.intersection) && !hidden) hidden = visibility.build(model, view)
         markers = drawOverlay(overlay, scene, view, hidden ?? (() => false), dark)
       }
       previous = scene
