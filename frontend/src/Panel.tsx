@@ -109,6 +109,81 @@ function Navigation({
   )
 }
 
+function ShellBrowser({ ui, scene }: { ui: Inspector; scene: Scene }) {
+  const { components } = scene.model
+  const index = scene.selection.component
+  const total = components.length
+  const next = useRef<HTMLButtonElement>(null)
+  let status: string
+  if (!total) status = '0 shells · No drawable faces'
+  else if (index === undefined) status = total === 1 ? '1 shell' : 'All ' + plural(total, 'shell')
+  else {
+    const faces = plural(components[index].length, 'face')
+    status = `Shell ${number(index + 1)} of ${number(total)} · ${faces}`
+  }
+  return (
+    <section id="shell-browser" aria-label="Shells">
+      <div className="row">
+        <h2>Shells</h2>
+        <p id="component-detail" role="status" aria-atomic="true">
+          {status}
+        </p>
+      </div>
+      <div className="row">
+        <span
+          className="nav"
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            event.preventDefault()
+            ui.stepComponent(event.key === 'ArrowLeft' ? -1 : 1)
+          }}
+        >
+          <button
+            id="component-prev"
+            aria-label="Previous component"
+            aria-describedby="component-detail"
+            disabled={!total}
+            onClick={() => ui.stepComponent(-1)}
+          >
+            <Icon name="prev" />
+          </button>
+          <button
+            id="component-next"
+            aria-label="Next component"
+            aria-describedby="component-detail"
+            ref={next}
+            disabled={!total}
+            onClick={() => ui.stepComponent(1)}
+          >
+            <Icon name="next" />
+          </button>
+        </span>
+        <button
+          id="component-focus"
+          aria-label="Focus component"
+          aria-describedby="component-detail"
+          disabled={index === undefined}
+          onClick={() => ui.focusComponent()}
+        >
+          <Icon name="target" />
+          Focus
+        </button>
+        <button
+          id="show-all"
+          disabled={index === undefined}
+          onClick={() => {
+            ui.showAll()
+            next.current?.focus()
+          }}
+        >
+          Show all
+        </button>
+      </div>
+    </section>
+  )
+}
+
 function Location({ ui, scene }: { ui: Inspector; scene: Scene }) {
   const {
     model,
@@ -453,6 +528,7 @@ export function Panel({ ui, state }: Props) {
             </button>
           )
         })}
+        <ShellBrowser ui={ui} scene={scene} />
         <Intersections ui={ui} state={state} />
         <Location ui={ui} scene={scene} />
         {!preview && <AllChecks scene={scene} />}

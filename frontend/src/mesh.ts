@@ -126,6 +126,7 @@ export type Selection = {
   kind: Kind | null
   area: number
   edge: number | null
+  component?: number
   intersection?: { index: number; drawable: Pair }
   shell?: { index: number; drawable: number[] }
   previous?: Selection
@@ -149,7 +150,7 @@ export interface Scene {
 export function highlightedFaces(scene: Scene) {
   const { selection, model, overlay } = scene
   if (!overlay) return undefined
-  return selection.shell?.drawable
+  return selection.component === undefined ? selection.shell?.drawable : model.components[selection.component]
 }
 
 export function faceBounds(model: Model, drawable: number[]) {

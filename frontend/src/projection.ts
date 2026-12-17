@@ -59,23 +59,7 @@ export class Visibility {
         const a = points[ids[0]],
           b = points[ids[1]],
           c = points[ids[2]]
-        const x = p[0] - a[0],
-          y = p[1] - a[1]
-        const u = b[0] - a[0],
-          v = b[1] - a[1],
-          l = c[0] - a[0],
-          m = c[1] - a[1]
-        const det = u * m - v * l
-        if (!det) continue
-        const s = (x * m - y * l) / det,
-          r = (y * u - x * v) / det
-        if (
-          s >= -1e-8 &&
-          r >= -1e-8 &&
-          s + r <= 1.00000001 &&
-          a[2] + s * (b[2] - a[2]) + r * (c[2] - a[2]) > p[2] + 2
-        )
-          return true
+        if (faceDepth(a, b, c, p[0], p[1]) > p[2] + 2) return true
       }
       return false
     }
@@ -85,4 +69,41 @@ export class Visibility {
       return behind(p, tile) || behind(p, large)
     }
   }
+}
+
+function faceDepth(a: Point, b: Point, c: Point, x: number, y: number) {
+  const u = b[0] - a[0],
+    v = b[1] - a[1],
+    l = c[0] - a[0],
+    m = c[1] - a[1]
+  const det = u * m - v * l
+  if (!det) return -Infinity
+  x -= a[0]
+  y -= a[1]
+  const s = (x * m - y * l) / det,
+    r = (y * u - x * v) / det
+  if (s < -1e-8 || r < -1e-8 || s + r > 1.00000001) return -Infinity
+  return a[2] + s * (b[2] - a[2]) + r * (c[2] - a[2])
+}
+
+// Pick on pointer release only. Test both windings and resolve ties in face
+// order, independent of the GPU, current highlight and STL stored normals.
+export function pickComponent(model: Model, view: Projection, x: number, y: number) {
+  let component: number | undefined
+  let depth = -Infinity
+  const a: Point = [],
+    b: Point = [],
+    c: Point = []
+  for (let i = 0; i < model.faces.length; i++) {
+    const { ids } = model.faces[i]
+    view.project(model.points[ids[0]], a)
+    view.project(model.points[ids[1]], b)
+    view.project(model.points[ids[2]], c)
+    const z = faceDepth(a, b, c, x, y)
+    if (z > depth) {
+      depth = z
+      component = model.component_ids[i]
+    }
+  }
+  return component
 }

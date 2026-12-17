@@ -4,6 +4,7 @@ import { Icon } from './Icon'
 import type { Inspector } from './inspector'
 import { clamp, fit, number, zoomBy } from './mesh'
 import type { Camera, Scene } from './mesh'
+import { pickComponent, projection } from './projection'
 import { renderer } from './renderer'
 import { hitTest, keyboard } from './viewer'
 import type { Marker } from './viewer'
@@ -15,6 +16,7 @@ interface Drag {
   pan: boolean
   moved: boolean
   initial: Camera
+  document: string
 }
 
 function ZoomLevel({ ui }: { ui: Inspector }) {
@@ -121,6 +123,11 @@ export function Viewer({ ui, scene, dark }: { ui: Inspector; scene: Scene; dark:
       if (e.target !== element && !['x', 'f'].includes(e.key.toLowerCase())) return
       const scene = ui.snapshot().scene
       if (!scene) return
+      if ((e.key === '[' || e.key === ']') && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault()
+        ui.stepComponent(e.key === ']' ? 1 : -1)
+        return
+      }
       const change = keyboard(scene, e)
       if (change) {
         e.preventDefault()
@@ -145,12 +152,13 @@ export function Viewer({ ui, scene, dark }: { ui: Inspector; scene: Scene; dark:
       x: e.clientX,
       y: e.clientY,
       pan: e.shiftKey || e.button !== 0,
+      document: scene.model.id,
       initial: ui.snapshot().scene!.camera,
     }
   }
   function pointerMove(e: PointerEvent<HTMLCanvasElement>) {
     const gesture = drag.current
-    if (!gesture || e.pointerId !== gesture.id) return
+    if (!gesture || e.pointerId !== gesture.id || gesture.document !== scene.model.id) return
     const dx = e.clientX - gesture.x,
       dy = e.clientY - gesture.y,
       initial = gesture.initial
@@ -167,18 +175,29 @@ export function Viewer({ ui, scene, dark }: { ui: Inspector; scene: Scene; dark:
     const gesture = drag.current
     if (!gesture || e.pointerId !== gesture.id) return
     drag.current = null
-    const kind = scene.selection.kind
+    const current = ui.snapshot().scene
     if (
-      !overlay ||
-      !kind ||
+      !current ||
+      current.model.id !== gesture.document ||
       gesture.pan ||
       gesture.moved ||
       Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) >= 5
     )
       return
     const rect = e.currentTarget.getBoundingClientRect()
-    const index = hitTest(markers.current, e.clientX - rect.left, e.clientY - rect.top)
-    if (index !== null) ui.select(kind, index)
+    const x = e.clientX - rect.left,
+      y = e.clientY - rect.top
+    const kind = current.selection.kind
+    if (current.overlay && kind) {
+      const index = hitTest(markers.current, x, y)
+      if (index !== null) {
+        ui.select(kind, index)
+        return
+      }
+    }
+    const view = projection(current.camera, rect.width, rect.height)
+    const component = pickComponent(current.model, view, x, y)
+    if (component !== undefined) ui.selectComponent(component)
   }
   return (
     <>
@@ -198,7 +217,7 @@ export function Viewer({ ui, scene, dark }: { ui: Inspector; scene: Scene; dark:
           drag.current = null
         }}
         onContextMenu={(e) => e.preventDefault()}
-        aria-label="3D model. Orbit with arrow keys, Shift and arrows to pan, plus and minus to zoom, F to fit, X for X-ray."
+        aria-label="3D model. Orbit with arrow keys, Shift and arrows to pan, plus and minus to zoom, F to fit, X for X-ray. Click a face or use the bracket keys to select a shell."
       />
       {renderError && (
         <div className="render-error" role="alert">
@@ -221,7 +240,7 @@ export function Viewer({ ui, scene, dark }: { ui: Inspector; scene: Scene; dark:
           X-ray
         </button>
       </div>
-      <div id="hint">Drag to orbit　·　Shift + drag to pan　·　Scroll to zoom</div>
+      <div id="hint">Click a shell　·　Drag to orbit　·　Scroll to zoom</div>
       <div className="tools" id="zoom" role="group" aria-label="Zoom controls">
         <button
           aria-label="Zoom out"

@@ -170,6 +170,36 @@ hr {
   min-height: 29px;
   border-radius: 6px;
 }
+#shell-browser {
+  margin-top: 14px;
+  padding-block: 10px;
+  border-block: 1px solid var(--line);
+}
+hr + #shell-browser {
+  border-top: 0;
+  padding-top: 0;
+}
+#shell-browser .row {
+  justify-content: space-between;
+  gap: 8px;
+}
+#component-detail {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+#shell-browser .row + .row {
+  margin-top: 7px;
+  flex-wrap: wrap;
+}
+#shell-browser .nav {
+  margin-left: 0;
+}
+#shell-browser .row > button {
+  flex: 1;
+  min-height: 30px;
+  padding: 4px 8px;
+}
 .intersections {
   margin-top: 14px;
 }

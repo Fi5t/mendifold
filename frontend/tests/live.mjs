@@ -38,7 +38,7 @@ try {
   await expect('#stats',/52.232 × 42.757 × 37.598 mm .*28,192 triangles.*Binary STL/s)
   await expect('#issue-multi',/128/)
   await expect('#issue-contact',/8/)
-  await expect('h2',/1 of 29/)
+  await expect('[aria-label="Selected location"] h2',/1 of 29/)
   await expect('#loc',/9 edges.*4 triangles/)
   await snap('inspection')
   const marker=await page.locator('#view').evaluate(c=>{
@@ -58,7 +58,8 @@ try {
   assert.notEqual((await focus()).outline,'none','Keyboard navigation needs visible focus')
   await page.locator('#view').click({position:marker})
   assert.deepEqual(await focus(),{active:true,outline:'none',border:'0px'},'Clicking a focused viewer must clear its frame')
-  assert.doesNotMatch(await text('h2'),/Area 1 of/)
+  assert.doesNotMatch(await text('[aria-label="Selected location"] h2'),/Area 1 of/)
+  assert.equal(await text('#component-detail'),'1 shell','A finding marker takes priority over the surface')
   await button('Next area').click()
   await page.click('#issue-multi')
   await page.getByText('Inspect individual edges').click()

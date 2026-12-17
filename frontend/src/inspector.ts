@@ -495,11 +495,41 @@ export class Inspector {
       s.kind === t.kind &&
       s.intersection === t.intersection &&
       s.shell === t.shell &&
+      s.component === t.component &&
       s.area === t.area &&
       s.edge === t.edge
     if (cameraOnly && next.camera === a) return
     this.set({ scene: next }, cameraOnly)
   }
+  selectComponent(index: number) {
+    const scene = this.state.scene
+    if (!scene?.model.components[index]) return
+    const selection = scene.selection.previous ?? scene.selection
+    this.updateScene({ selection: { ...selection, component: index }, overlay: true })
+  }
+
+  stepComponent(delta: number) {
+    const scene = this.state.scene
+    const total = scene?.model.components.length
+    if (!scene || !total) return
+    const current = scene.selection.component ?? (delta > 0 ? -1 : 0)
+    this.selectComponent((current + delta + total) % total)
+  }
+
+  focusComponent() {
+    const scene = this.state.scene
+    const index = scene?.selection.component
+    if (!scene || index === undefined) return
+    const box = faceBounds(scene.model, scene.model.components[index])
+    this.updateScene(focusAt(scene.camera, box))
+  }
+
+  showAll() {
+    const scene = this.state.scene
+    if (scene?.selection.component === undefined) return
+    this.updateScene({ selection: { ...scene.selection, component: undefined }, camera: fit(scene.model) })
+  }
+
   select(kind: Kind, area: number) {
     const scene = this.state.scene
     if (!scene) return
@@ -511,6 +541,7 @@ export class Inspector {
         kind,
         area,
         edge: null,
+        component: (scene.selection.previous ?? scene.selection).component,
       },
       ...(camera.z > 1.5
         ? focusAt(camera, box)
