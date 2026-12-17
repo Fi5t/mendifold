@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 )
@@ -108,23 +109,26 @@ func validateCandidate(ctx context.Context, in []facet, c *candidate, got []face
 		}
 	}
 	if rounded {
-		ids := make([]int, len(got))
-		for i := range ids {
+		// Both sums must use the same cubic unit, even when rounding removes
+		// the least significant bit of every vertex.
+		lattice := scanLattice{bottom: 1024, top: -1074}
+		for i := range got {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			ids[i] = i
+			lattice.include(c.facets[i].p)
+			lattice.include(got[i].p)
 		}
-		pre, err := measure(ctx, c.facets, ids)
+		pre, err := measure(ctx, c.facets, lattice.bottom)
 		if err != nil {
 			return err
 		}
-		post, err := measure(ctx, got, ids)
+		post, err := measure(ctx, got, lattice.bottom)
 		if err != nil {
 			return err
 		}
 		scale := pre.bounds.diagonal()
-		if !finite(scale) || !finite(pre.area) || !finite(post.area) || !finite(pre.volume) || !finite(post.volume) {
+		if !finite(scale) || !finite(pre.area) || !finite(post.area) {
 			return refuse("convert", "numeric_range",
 				"serialization geometry bounds cannot be established. The whole-model calculation is outside numeric range and gives no source location", preservePrecision)
 		}
@@ -141,11 +145,20 @@ func validateCandidate(ctx context.Context, in []facet, c *candidate, got []face
 				}
 			}
 		}
-		if math.Abs(pre.area-post.area) > 1e-4*pre.area || math.Abs(pre.volume-post.volume) > 1e-4*math.Abs(pre.volume) {
+		delta := new(big.Int).Sub(post.volume6, pre.volume6)
+		delta.Abs(delta)
+		baseline := new(big.Int).Abs(pre.volume6)
+		if math.Abs(pre.area-post.area) > 1e-4*pre.area || exceedsVolumeLimit(delta, baseline) {
+			// Only the displayed measurements are rounded.
+			volume := func(n *big.Int, divisor int64) *big.Float {
+				v := new(big.Float).SetPrec(80).SetInt(n)
+				v.SetMantExp(v, 3*lattice.bottom)
+				return v.Quo(v, new(big.Float).SetInt64(6*divisor))
+			}
 			why := fmt.Sprintf("serialization exceeds 0.01%% area or oriented-volume preservation. "+
 				"Area changed by %g square model units (limit %g), oriented volume by %.17g cubic model units (limit %.17g). "+
 				"Whole-model measurements cannot identify a single source location",
-				math.Abs(pre.area-post.area), 1e-4*pre.area, math.Abs(pre.volume-post.volume), 1e-4*math.Abs(pre.volume))
+				math.Abs(pre.area-post.area), 1e-4*pre.area, volume(delta, 1), volume(baseline, 10000))
 			return refuse("convert", "measure_drift", why, preservePrecision)
 		}
 	}
@@ -165,6 +178,12 @@ func validateCandidate(ctx context.Context, in []facet, c *candidate, got []face
 		c.ledger.Replacements[i].Geometry = got[r.Output].p
 	}
 	return err
+}
+
+// The common factor 2^(3*bottom)/6 cancels. Equality is permitted, and
+// a zero baseline permits only zero drift.
+func exceedsVolumeLimit(delta, baseline *big.Int) bool {
+	return new(big.Int).Mul(delta, big.NewInt(10000)).Cmp(baseline) > 0
 }
 
 const validationFailure = "serialized candidate failed edge or stored-normal validation"

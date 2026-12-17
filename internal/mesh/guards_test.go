@@ -5,12 +5,30 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestVolumeLimit(t *testing.T) {
+	// One integer unit on either side of the limit is well below float64
+	// resolution at this magnitude.
+	limit := new(big.Int).Lsh(big.NewInt(1), 300)
+	base := new(big.Int).Mul(limit, big.NewInt(10000))
+	for _, offset := range []int64{-1, 0, 1} {
+		delta := new(big.Int).Add(limit, big.NewInt(offset))
+		if exceedsVolumeLimit(delta, base) != (offset > 0) {
+			t.Errorf("incorrect decision at limit %+d", offset)
+		}
+	}
+	zero := new(big.Int)
+	if exceedsVolumeLimit(zero, zero) || !exceedsVolumeLimit(big.NewInt(1), zero) {
+		t.Error("zero baseline must permit only zero drift")
+	}
+}
 
 func testTopology(t *testing.T, faces []facet) topology {
 	t.Helper()

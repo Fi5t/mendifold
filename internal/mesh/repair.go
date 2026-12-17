@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 )
 
@@ -36,8 +37,9 @@ func triangleBounds(t triangle) bounds { return pointBounds(t[0]).include(t[1]).
 func (b bounds) diagonal() float64     { return magnitude(sub(b.upper, b.lower)) }
 
 type surfaceMeasure struct {
-	bounds       bounds
-	area, volume float64
+	bounds  bounds
+	area    float64
+	volume6 *big.Int
 }
 
 type compensatedSum struct{ value, correction float64 }
@@ -49,22 +51,27 @@ func (s *compensatedSum) add(x float64) {
 	s.value = z
 }
 
-func measure(ctx context.Context, facets []facet, ids []int) (surfaceMeasure, error) {
-	origin := facets[ids[0]].p[0]
-	m := surfaceMeasure{bounds: pointBounds(origin)}
-	var area, volume compensatedSum
-	for _, id := range ids {
+// Closed oriented surfaces admit any common origin. Use zero and form the
+// determinants on the integer lattice before doing any subtraction. A single
+// floating-point translation can erase a thin shell far from the first face.
+func measure(ctx context.Context, facets []facet, bottom int) (surfaceMeasure, error) {
+	m := surfaceMeasure{bounds: pointBounds(facets[0].p[0]), volume6: new(big.Int)}
+	var area compensatedSum
+	for _, f := range facets {
 		if err := ctx.Err(); err != nil {
 			return surfaceMeasure{}, err
 		}
-		t := facets[id].p
+		t := f.p
 		for _, p := range t {
 			m.bounds = m.bounds.include(p)
 		}
 		area.add(magnitude(areaVector(t)) * .5)
-		volume.add(dot(sub(t[0], origin), areaVector(t)) / 6)
+		a := orientationIntegerPoint(t[0], bottom)
+		b := orientationIntegerPoint(t[1], bottom)
+		c := orientationIntegerPoint(t[2], bottom)
+		m.volume6.Add(m.volume6, exactDot(a, exactCross(b, c)))
 	}
-	m.area, m.volume = area.value, volume.value
+	m.area = area.value
 	return m, nil
 }
 
