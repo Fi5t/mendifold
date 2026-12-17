@@ -7,7 +7,7 @@
   "frontend:dev:watcher": "npm run dev",
   "frontend:dev:serverUrl": "auto",
   "info": {
-    "productVersion": "0.1.0",
+    "productVersion": "0.2.0",
     "copyright": "Copyright (c) 2026 Fi5t",
     "comments": "Offline STL inspection and repair"
   },
