@@ -17,6 +17,7 @@ function fixture() {
         [0, -1, 0],
         [0, 1, 0],
       ],
+      component_ids: [0],
       faces: [{ ids: [0, 1, 2], normal: [0, -1, 0] }],
       count: 1,
       binary: true,

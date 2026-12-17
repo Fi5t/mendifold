@@ -291,13 +291,18 @@ func (t topology) pinches(ctx context.Context) ([]point, error) {
 	return bad, nil
 }
 
-func (t topology) assess(ctx context.Context, facets []facet, groups *Groups) (Assessment, error) {
+func (t topology) assess(ctx context.Context, facets []facet, view *View) (Assessment, error) {
 	a := Assessment{Triangles: len(facets), Vertices: len(t.points)}
 	ds, err := t.components(ctx, false)
 	if err != nil {
 		return Assessment{}, err
 	}
-	roots := make(map[int]bool)
+	var groups *Groups
+	var componentByRoot map[int]int
+	if view != nil {
+		groups = &view.Groups
+		componentByRoot = make(map[int]int)
+	}
 	seen := make(map[indexedFace]bool, len(facets))
 	for i, f := range t.faces {
 		if err := ctx.Err(); err != nil {
@@ -315,10 +320,27 @@ func (t topology) assess(ctx context.Context, facets []facet, groups *Groups) (A
 			a.DegenerateFaces++
 			if groups != nil {
 				groups.Flat = append(groups.Flat, Defect{IDs: t.faces[i][:]})
+				view.FlatRecords = append(view.FlatRecords, i)
 			}
 			continue
 		}
-		roots[ds.root(i)] = true
+		// Only nondegenerate faces participate in unions, so each component
+		// has exactly one drawable root. Counting needs no membership map.
+		root := ds.root(i)
+		if root == i {
+			a.EdgeConnectedComponents++
+		}
+		if view != nil {
+			// Match orientationComponents' first-record order regardless of root.
+			id, found := componentByRoot[root]
+			if !found {
+				id = len(componentByRoot)
+				componentByRoot[root] = id
+			}
+			n := normal(facets[i].p)
+			view.Faces = append(view.Faces, Face{IDs: t.faces[i][:], Normal: n[:]})
+			view.ComponentIDs = append(view.ComponentIDs, id)
+		}
 		if !normalMatches(facets[i].p, facets[i].n) {
 			a.StoredNormalMismatches++
 		}
@@ -354,7 +376,6 @@ func (t topology) assess(ctx context.Context, facets []facet, groups *Groups) (A
 			}
 		}
 	}
-	a.EdgeConnectedComponents = len(roots)
 	pinches, err := t.pinches(ctx)
 	if err != nil {
 		return Assessment{}, err

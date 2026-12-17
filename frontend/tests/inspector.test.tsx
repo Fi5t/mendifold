@@ -28,6 +28,7 @@ function file(id = 'source', contacts = 1, repaired = false) {
     name: id + '.stl',
     mesh: {
       points,
+      component_ids: [0],
       faces: [{ ids: [0, 1, 2], normal: [0, 1, 0] }],
       count: 12,
       binary: true,
@@ -51,6 +52,14 @@ function setup(overrides: Partial<Bridge> = {}) {
     Import: async () => file(),
     Drop: async () => file(),
     Preview: async () => file('candidate', 2, true),
+    ScanSolids: async (_, document) => ({
+      document,
+      pairs: 0,
+      faces: 0,
+      examples: [],
+      drawable: [],
+      shells: [],
+    }),
     Scan: async (_, document) => ({ document, pairs: 0, faces: 0, examples: [], drawable: [] }),
     Save: async () => ({ path: '' }),
     Cancel: async () => {},

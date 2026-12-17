@@ -16,6 +16,7 @@ export interface Finding {
 export interface Mesh {
   points: Point[]
   faces: { ids: number[]; normal: Point }[]
+  component_ids: number[]
   flat_records?: number[]
   count: number
   binary: boolean
@@ -61,6 +62,7 @@ export type Model = Mesh &
     id: string
     name: string
     span: number
+    components: number[][]
     areas: Record<Kind, Area[]>
   }
 
@@ -95,11 +97,23 @@ function cluster(items: Finding[], points: Point[]): Area[] {
 
 export function prepare({ id, name, mesh }: DocumentResult): Model {
   if (!id || !mesh.count || !mesh.points.length) throw Error('This STL contains no triangles.')
+  const components: number[][] = []
+  const ids = mesh.component_ids
+  const invalid = Error('Component membership does not match the mesh.')
+  if (!Array.isArray(ids) || ids.length !== mesh.faces.length) throw invalid
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]
+    if (!Number.isSafeInteger(id) || id < 0 || id > components.length) throw invalid
+    if (id === components.length) components.push([])
+    components[id].push(i)
+  }
+  const count = mesh.assessment.edge_connected_components
+  if (count !== undefined && count !== components.length) throw invalid
   const areas = {} as Record<Kind, Area[]>
   for (const k of kinds) areas[k] = cluster(mesh.groups[k], mesh.points)
   const box = bounds(mesh.points)
   const span = mesh.points.reduce((r, p) => Math.max(r, 2.15 * norm(vec(p, box.mid))), 0)
-  return { id, name, ...mesh, areas, ...box, span }
+  return { id, name, ...mesh, components, areas, ...box, span }
 }
 
 export function passed(model: Model) {
@@ -113,6 +127,7 @@ export type Selection = {
   area: number
   edge: number | null
   intersection?: { index: number; drawable: Pair }
+  shell?: { index: number; drawable: number[] }
   previous?: Selection
 }
 export function initialSelection(model: Model): Selection {
@@ -129,6 +144,12 @@ export interface Scene {
   camera: Camera
   overlay: boolean
   xray: boolean
+}
+
+export function highlightedFaces(scene: Scene) {
+  const { selection, model, overlay } = scene
+  if (!overlay) return undefined
+  return selection.shell?.drawable
 }
 
 export function faceBounds(model: Model, drawable: number[]) {

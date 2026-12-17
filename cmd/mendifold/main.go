@@ -13,19 +13,20 @@ import (
 )
 
 const usage = `Usage:
-  mendifold inspect [--deep] [--json] INPUT.stl
+  mendifold inspect [--deep] [--independent-solids] [--json] INPUT.stl
   mendifold repair --output OUTPUT.stl [--format binary|ascii] [--json] INPUT.stl
   mendifold --help
   mendifold --version
 
   --deep  Scan for intersecting faces. Exit status still reflects edge checks.
+  --independent-solids  Check shell orientation as separate solids. Includes --deep.
 `
 
 type options struct {
 	command, input, output string
 	format                 string
 	json                   bool
-	deep                   bool
+	deep, solids           bool
 }
 
 func parseOptions(args []string) (options, error) {
@@ -49,11 +50,12 @@ func parseOptions(args []string) (options, error) {
 			}
 			seen[key] = true
 			switch key {
-			case "--deep":
+			case "--deep", "--independent-solids":
 				if o.command != "inspect" || hasValue {
 					return o, fmt.Errorf("%s takes no value and is only valid for inspect", key)
 				}
 				o.deep = true
+				o.solids = o.solids || key == "--independent-solids"
 			case "--json":
 				if hasValue {
 					return o, fmt.Errorf("--json takes no value")
@@ -101,14 +103,15 @@ func parseOptions(args []string) (options, error) {
 }
 
 type report struct {
-	SchemaVersion int                 `json:"schema_version"`
-	Status        string              `json:"status"`
-	InputFormat   string              `json:"input_format"`
-	Before        mesh.Assessment     `json:"before"`
-	After         *mesh.Assessment    `json:"after"`
-	Output        *string             `json:"output"`
-	Reason        *string             `json:"reason"`
-	Intersections *mesh.Intersections `json:"intersections,omitempty"`
+	SchemaVersion int                     `json:"schema_version"`
+	Status        string                  `json:"status"`
+	InputFormat   string                  `json:"input_format"`
+	Before        mesh.Assessment         `json:"before"`
+	After         *mesh.Assessment        `json:"after"`
+	Output        *string                 `json:"output"`
+	Reason        *string                 `json:"reason"`
+	Intersections *mesh.Intersections     `json:"intersections,omitempty"`
+	Shells        []mesh.ShellOrientation `json:"shells,omitzero"`
 }
 
 func printReport(w io.Writer, jsonOutput bool, r report) error {
@@ -127,6 +130,16 @@ func printReport(w io.Writer, jsonOutput bool, r report) error {
 		_, err := fmt.Fprintf(w, "Intersecting face pairs: %d, affected faces: %d\n", hits.Pairs, hits.Faces)
 		if err != nil {
 			return err
+		}
+	}
+	if r.Shells != nil {
+		if _, err := fmt.Fprintf(w, "Shells under the independent solids assumption: %d\n", len(r.Shells)); err != nil {
+			return err
+		}
+		for i, shell := range r.Shells {
+			if _, err := fmt.Fprintf(w, "Shell %d (%d faces): %s — %s\n", i+1, len(shell.Records), strings.ReplaceAll(shell.Status, "_", " "), shell.Reason); err != nil {
+				return err
+			}
 		}
 	}
 	if r.Reason != nil {
@@ -188,7 +201,14 @@ func runWithPublisher(args []string, stdout, stderr io.Writer, publisher mesh.Pu
 
 func (cmd command) complete(ctx context.Context, o options, input mesh.Input, before mesh.Assessment) int {
 	r := report{SchemaVersion: 1, InputFormat: input.Format(), Before: before}
-	if o.deep {
+	if o.solids {
+		hits, shells, err := input.InspectSolids(ctx)
+		if err != nil {
+			return cmd.fail(4, fmt.Errorf("inspect solids: %w", err))
+		}
+		r.SchemaVersion = 3
+		r.Intersections, r.Shells = &hits, shells
+	} else if o.deep {
 		hits, err := input.Intersections(ctx)
 		if err != nil {
 			return cmd.fail(4, fmt.Errorf("scan intersections: %w", err))

@@ -28,7 +28,7 @@ func TestInspectView(t *testing.T) {
 	const want = `{
         "points":[[0,0,0],[1,0,0],[0,1,0],[0,0,1],[-1,0,0],[0,-1,0]],
         "faces":[{"ids":[0,1,2],"normal":[0,0,1]},{"ids":[0,1,3],"normal":[0,-1,0]},{"ids":[0,4,5],"normal":[0,0,1]}],
-        "flat_records":[3,4],
+        "component_ids":[0,0,1],"flat_records":[3,4],
         "count":5,"binary":false,
         "groups":{"multi":[],"open":[{"ids":[1,2],"uses":1},{"ids":[2,0],"uses":1},{"ids":[1,3],"uses":1},{"ids":[3,0],"uses":1},{"ids":[0,4],"uses":1},{"ids":[4,5],"uses":1},{"ids":[5,0],"uses":1}],
           "winding":[{"ids":[0,1],"uses":2}],"duplicate":[{"ids":[1,0,0]}],

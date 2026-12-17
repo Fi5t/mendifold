@@ -24,6 +24,7 @@ function model(id: string): DocumentResult {
         [1, 1, 0],
         [2, 2, 0],
       ],
+      component_ids: [0, 1, 0],
       faces: [
         [0, 1, 2],
         [3, 4, 5],
@@ -42,11 +43,12 @@ function model(id: string): DocumentResult {
   }
 }
 
-function setup(Scan: Bridge['Scan'], source = model('one')) {
+function setup(Scan: Bridge['Scan'], ScanSolids: Bridge['ScanSolids'] = Scan, source = model('one')) {
   const canceled: string[] = []
   const saved: string[] = []
   const bridge: Bridge = {
     Scan,
+    ScanSolids,
     Cancel: async (job) => {
       canceled.push(job)
     },
@@ -206,6 +208,14 @@ test('bridge errors and mismatched result mappings never appear as a clean scan'
   }
 })
 
+const solids = (id: string): ScanResult => ({
+  ...hits(id),
+  shells: [
+    { status: 'indeterminate', reason: 'Crossing', records: [1, 3] },
+    { status: 'indeterminate', reason: 'Open', records: [2] },
+  ],
+})
+
 test('in-range drawable pairs swapped between examples cannot focus unrelated faces', async () => {
   const { ui } = setup(async (_, document) => ({
     document,
@@ -221,15 +231,97 @@ test('in-range drawable pairs swapped between examples cannot focus unrelated fa
   assert.equal(ui.snapshot().scene!.selection.intersection, undefined)
 })
 
+test('a flat record cannot stand in for a drawable intersection participant', async () => {
+  const { ui } = setup(async (_, id) => ({ ...solids(id), examples: [[0, 2]] }))
+  await ui.load('Sample')
+  await ui.scan(true)
+  assert.equal(ui.snapshot().scans.one.status, 'failed')
+})
+
 test('a scan cannot be verified with missing, repeated, unordered or out-of-range flat records', async () => {
   for (const records of [undefined, [0, 0], [4, 0], [0, 5], [0, 3.5]]) {
     const source = model('one')
     source.mesh.count = 5
     source.mesh.groups.flat.push({ ids: [1, 1, 1] })
     source.mesh.flat_records = records
-    const { ui } = setup(async () => hits('one'), source)
+    const { ui } = setup(async () => hits('one'), undefined, source)
     await ui.load('Sample')
     await ui.scan()
     assert.equal(ui.snapshot().scans.one.status, 'failed', JSON.stringify(records))
   }
+})
+
+test('a solids scan accepts an empty shell list for an all-flat model', async () => {
+  const source = model('one')
+  source.mesh.count = 1
+  source.mesh.faces = []
+  source.mesh.component_ids = []
+  source.mesh.assessment.edge_connected_components = 0
+  const { ui } = setup(
+    async (_, document) => ({ document, pairs: 0, faces: 0, examples: [], drawable: [], shells: [] }),
+    undefined,
+    source
+  )
+  await ui.load('Sample')
+  await ui.scan(true)
+  assert.equal(ui.snapshot().scans.one.status, 'complete')
+})
+
+test('shell membership cannot replace a missing face with a flat record in the same position', async () => {
+  const result = solids('one')
+  result.shells![0].records = [0, 3]
+  const { ui } = setup(async () => result)
+  await ui.load('Sample')
+  await ui.scan(true)
+  assert.equal(ui.snapshot().scans.one.status, 'failed')
+  ui.focusShell(0)
+  assert.equal(ui.snapshot().scene!.selection.shell, undefined)
+})
+
+test('shell focus maps interleaved records past flats and restores the ordinary check', async () => {
+  const { ui } = setup(
+    async (_, id) => hits(id),
+    async (_, id) => solids(id)
+  )
+  await ui.load('Sample')
+  const initial = ui.snapshot().scene!.selection
+  await ui.scan(true)
+  ui.focusShell(0)
+  const focused = ui.snapshot().scene!
+  assert.deepEqual(focused.selection.shell, { index: 0, drawable: [0, 2] })
+  assert.ok(focused.overlay && focused.xray)
+  ui.focusPair(0)
+  assert.equal(ui.snapshot().scene!.selection.shell, undefined)
+  ui.focusShell(1)
+  assert.deepEqual(ui.snapshot().scene!.selection.shell?.drawable, [1])
+  assert.equal(ui.snapshot().scene!.selection.intersection, undefined)
+  ui.clearShell()
+  assert.equal(ui.snapshot().scene!.selection, initial)
+  ui.focusShell(1)
+  await ui.preview('')
+  assert.equal(ui.snapshot().scene!.selection.shell, undefined)
+  ui.compare(false)
+  assert.equal(ui.snapshot().scene!.selection.shell?.index, 1)
+  await ui.scan()
+  ui.back()
+  ui.focusShell(0)
+  assert.equal(ui.snapshot().scene!.selection.shell, undefined)
+})
+
+test('shell scans reject absent, incomplete or overlapping record sets and late results', async () => {
+  for (const records of [[], [1], [1, 2], [1, 4], [3, 1], undefined]) {
+    const result = solids('one')
+    if (records) result.shells![0].records = records
+    else delete result.shells
+    const { ui } = setup(async () => result)
+    await ui.load('Sample')
+    await ui.scan(true)
+    assert.equal(ui.snapshot().scans.one.status, 'failed')
+  }
+  const { ui } = setup(async (_, id) => solids(id))
+  await ui.load('Sample')
+  const pending = ui.scan(true)
+  ui.cancel()
+  await pending
+  assert.deepEqual(ui.snapshot().scans.one, { status: 'canceled' })
 })

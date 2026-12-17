@@ -313,25 +313,38 @@ func (a *App) Preview(job, source, format string) (*Document, error) {
 }
 
 type ScanResult struct {
-	Document string   `json:"document"`
-	Pairs    uint64   `json:"pairs"`
-	Faces    int      `json:"faces"`
-	Examples [][2]int `json:"examples"`
-	Drawable [][2]int `json:"drawable"`
+	Document string                  `json:"document"`
+	Pairs    uint64                  `json:"pairs"`
+	Faces    int                     `json:"faces"`
+	Examples [][2]int                `json:"examples"`
+	Drawable [][2]int                `json:"drawable"`
+	Shells   []mesh.ShellOrientation `json:"shells,omitzero"`
 }
 
 // Scan reads an existing snapshot without installing a document or consuming
 // the rollback point used by loads and repair previews.
 func (a *App) Scan(job, document string) (*ScanResult, error) {
+	return a.scan(job, document, false)
+}
+
+// ScanSolids also checks orientation under the independent solids assumption.
+func (a *App) ScanSolids(job, document string) (*ScanResult, error) {
+	return a.scan(job, document, true)
+}
+
+func (a *App) scan(job, document string, solids bool) (*ScanResult, error) {
 	stage := "Checking the whole mesh for intersections…"
+	if solids {
+		stage = "Checking intersections and shell orientation…"
+	}
 	return readScan(a, job, document, stage, func(ctx context.Context, data []byte) (*ScanResult, error) {
-		hits, drawable, err := mesh.ScanView(ctx, data)
+		hits, drawable, shells, err := mesh.ScanView(ctx, data, solids)
 		if err != nil {
 			return nil, err
 		}
 		return &ScanResult{
 			Document: document, Pairs: hits.Pairs, Faces: hits.Faces,
-			Examples: hits.Examples, Drawable: drawable,
+			Examples: hits.Examples, Drawable: drawable, Shells: shells,
 		}, nil
 	})
 }

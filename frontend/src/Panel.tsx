@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from './Icon'
-import type { Format, Inspector, State } from './inspector'
+import type { Format, Inspector, ShellOrientation, State } from './inspector'
 import { checks, kinds, norm, number, passed, plural, vec } from './mesh'
 import type { Scene } from './mesh'
 
@@ -211,8 +211,88 @@ function AllChecks({ scene }: { scene: Scene }) {
   )
 }
 
+const verdicts = {
+  outward: 'Outward',
+  likely_inverted: 'Likely inverted',
+  indeterminate: 'Indeterminate',
+}
+
+function Orientation({
+  ui,
+  shells,
+  selected,
+}: {
+  ui: Inspector
+  shells: ShellOrientation[]
+  selected?: number
+}) {
+  const focusButton = useRef<HTMLButtonElement>(null)
+  const inverted = useMemo(
+    () => shells.flatMap((shell, i) => (shell.status === 'likely_inverted' ? [i] : [])),
+    [shells]
+  )
+  const index = selected ?? inverted[0] ?? 0
+  const shell = shells[index]
+  if (!shell) return <p>No shells to inspect.</p>
+  const jump = inverted.length > 1 || (inverted.length === 1 && index !== inverted[0])
+  return (
+    <section className="orientation" aria-label="Shell orientation">
+      <h2>
+        Shell orientation <span className="muted">· Independent solids</span>
+      </h2>
+      <p id="shell-detail" role="status" aria-atomic="true">
+        Shell {number(index + 1)} of {number(shells.length)}
+        {selected !== undefined && ' · Selected'} · {plural(shell.records.length, 'face')}
+        <br />
+        {shell.status === 'likely_inverted' && <Icon name="warning" color="var(--amber)" />}
+        <b>{verdicts[shell.status]}</b> · {shell.reason}
+      </p>
+      <div className="row">
+        <button
+          id="focus-shell"
+          ref={focusButton}
+          aria-describedby="shell-detail"
+          onClick={() => ui.focusShell(index)}
+        >
+          <Icon name="target" />
+          Focus shell
+        </button>
+        <Navigation index={index} total={shells.length} unit="shell" pick={(i) => ui.focusShell(i)} />
+      </div>
+      {jump && (
+        <button
+          className="flat"
+          onClick={() => {
+            ui.focusShell(inverted.find((i) => i > index) ?? inverted[0])
+            if (inverted.length === 1) focusButton.current?.focus()
+          }}
+        >
+          <Icon name="warning" color="var(--amber)" />
+          {inverted.length === 1
+            ? 'Focus likely inversion'
+            : 'Next likely inversion (' + number(inverted.length) + ')'}
+        </button>
+      )}
+      {selected !== undefined && (
+        <button
+          className="flat"
+          onClick={() => {
+            ui.clearShell()
+            focusButton.current?.focus({ preventScroll: true })
+          }}
+        >
+          Back to checks
+        </button>
+      )}
+    </section>
+  )
+}
+
 function Intersections({ ui, state }: Props) {
   const { model, selection } = state.scene!
+  const [optedIn, setOptedIn] = useState<{ original?: string; candidate?: string }>({})
+  const side = model === state.preview?.candidate ? 'candidate' : 'original'
+  const independent = optedIn[side] === model.id
   const scan = state.scans[model.id]
   const result = scan?.status === 'complete' && scan.result.document === model.id ? scan.result : null
   const busy = !!state.job || state.saving || scan?.status === 'running'
@@ -227,7 +307,21 @@ function Intersections({ ui, state }: Props) {
   if (result) status = plural(result.pairs, 'pair') + ' · ' + plural(result.faces, 'face')
 
   return (
-    <section className="intersections" aria-label="Self-intersections">
+    <section className="intersections" aria-label="Self-intersections and shell orientation">
+      <label className="scan-option">
+        <input
+          type="checkbox"
+          id="independent-solids"
+          disabled={busy}
+          checked={independent}
+          onChange={(e) => setOptedIn({ ...optedIn, [side]: e.target.checked ? model.id : undefined })}
+          aria-describedby="orientation-hint"
+        />
+        Treat shells as independent solids
+      </label>
+      <span className="sr-only" id="orientation-hint">
+        Include shell orientation in the next scan.
+      </span>
       <div className="row">
         <div>
           <b>Self-intersections</b>
@@ -235,18 +329,23 @@ function Intersections({ ui, state }: Props) {
             <span className="sr-only">Self-intersections. </span>
             {scan?.status === 'failed' || result?.pairs ? <Icon name="error" color="var(--red)" /> : null}
             {status}
+            {result?.shells && (
+              <span className="sr-only"> Shell orientation. {plural(result.shells.length, 'shell')}.</span>
+            )}
           </p>
         </div>
         <button
           id="scan"
           aria-label={
             (result ? 'Scan again' : 'Scan') +
-            ' for self-intersections'
+            ' for self-intersections' +
+            (independent ? ' and shell orientation' : '')
           }
           aria-disabled={busy}
           onClick={() => {
             if (busy) return
-            ui.scan()
+            if (independent) ui.scan(true)
+            else ui.scan()
           }}
         >
           {result ? 'Scan again' : 'Scan'}
@@ -290,6 +389,7 @@ function Intersections({ ui, state }: Props) {
           )}
         </>
       )}
+      {result?.shells && <Orientation ui={ui} shells={result.shells} selected={selection.shell?.index} />}
     </section>
   )
 }
@@ -326,6 +426,7 @@ export function Panel({ ui, state }: Props) {
             {passed(model) && (
               <div className="passed">
                 <Passed />
+                <p>Edge checks do not verify shell orientation.</p>
               </div>
             )}
           </>
@@ -368,6 +469,7 @@ export function Panel({ ui, state }: Props) {
               number(model.areas[kind].length)
             : !repairFailed &&
               !scene.selection.intersection &&
+              !scene.selection.shell &&
               passed(model) &&
               'Edge checks passed.'}
         </div>

@@ -23,7 +23,7 @@ func TestScanFailureAfterAssessment(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, flag := range []string{"--deep"} {
+	for _, flag := range []string{"--deep", "--independent-solids"} {
 		for _, mode := range []string{"text", "json"} {
 			t.Run(flag+"/"+mode, func(t *testing.T) {
 				args := []string{"inspect", flag, "model.stl"}

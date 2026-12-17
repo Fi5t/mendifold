@@ -1,3 +1,4 @@
+import { highlightedFaces } from './mesh'
 import type { Scene, Point } from './mesh'
 import { projection, Visibility } from './projection'
 import { createSurface } from './surface'
@@ -6,7 +7,7 @@ import { drawOverlay } from './viewer'
 import type { Marker } from './viewer'
 
 // One renderer owns the three canvas layers for the lifetime of a viewer.
-// A change of selection or contrast invalidates only the transparent overlay.
+// Shell tint affects the surface. Other highlights use the transparent overlay.
 export function renderer(
   surface: HTMLCanvasElement,
   fallback: HTMLCanvasElement,
@@ -54,7 +55,15 @@ export function renderer(
         h = overlay.clientHeight
       if (!w || !h) return []
       const { model, camera } = scene
-      const changed = previous?.model !== model || previous.camera !== camera || view?.w !== w || view.h !== h
+      const shell = highlightedFaces(scene)
+      const lastShell = previous && highlightedFaces(previous)
+      const changed =
+        shell !== lastShell ||
+        (!!shell && previous?.xray !== scene.xray) ||
+        previous?.model !== model ||
+        previous.camera !== camera ||
+        view?.w !== w ||
+        view.h !== h
       if (changed || !view) {
         view = projection(camera, w, h)
         hidden = undefined
@@ -65,7 +74,14 @@ export function renderer(
       if (changed && accelerated) {
         const ratio = Math.min(2, 2200 / Math.max(w, h))
         try {
-          gpu!.draw(model, view, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)))
+          gpu!.draw(
+            model,
+            view,
+            Math.max(1, Math.round(w * ratio)),
+            Math.max(1, Math.round(h * ratio)),
+            shell,
+            scene.xray
+          )
         } catch {
           gpu?.release()
           gpu = null
@@ -76,7 +92,9 @@ export function renderer(
       if (changed || qualityChanged) {
         if (!accelerated) {
           software ??= new Software()
-          hidden = software.draw(fallback, model, view, moving)
+          hidden = software.draw(fallback, model, view, moving, shell, scene.xray)
+          // X-ray changes raster depth for tinting only. Finding occlusion uses the original geometry.
+          if (shell && scene.xray) hidden = undefined
         } else software = undefined
         surface.style.display = accelerated ? 'block' : 'none'
         fallback.style.display = accelerated ? 'none' : 'block'
@@ -93,7 +111,13 @@ export function renderer(
         previous.xray !== scene.xray ||
         wasDark !== dark
       ) {
-        if (scene.overlay && (scene.selection.kind || scene.selection.intersection) && !hidden) hidden = visibility.build(model, view)
+        if (
+          scene.overlay &&
+          (scene.selection.kind ||
+            scene.selection.intersection) &&
+          !hidden
+        )
+          hidden = visibility.build(model, view)
         markers = drawOverlay(overlay, scene, view, hidden ?? (() => false), dark)
       }
       previous = scene

@@ -7,17 +7,18 @@ import (
 )
 
 // View preserves input order and vertex IDs. Count includes flat records,
-// which occur in Groups.Flat but never in Faces. The desktop app enforces
-// its own limits on coordinate magnitude and triangle count.
+// which occur in Groups.Flat but never in Faces. ComponentIDs parallels
+// Faces, numbering edge-connected shells from zero in first-face order.
+// The desktop app enforces its own limits on coordinates and triangle count.
 type View struct {
-	FlatRecords []int `json:"flat_records,omitempty"`
-
-	Points     [][]float64 `json:"points"`
-	Faces      []Face      `json:"faces"`
-	Count      int         `json:"count"`
-	Binary     bool        `json:"binary"`
-	Groups     Groups      `json:"groups"`
-	Assessment Assessment  `json:"assessment"`
+	Points       [][]float64 `json:"points"`
+	Faces        []Face      `json:"faces"`
+	ComponentIDs []int       `json:"component_ids"`
+	FlatRecords  []int       `json:"flat_records,omitempty"`
+	Count        int         `json:"count"`
+	Binary       bool        `json:"binary"`
+	Groups       Groups      `json:"groups"`
+	Assessment   Assessment  `json:"assessment"`
 }
 
 type Face struct {
@@ -41,10 +42,12 @@ type Groups struct {
 
 func (t topology) view(ctx context.Context, in Input) (View, error) {
 	v := View{
-		Points: make([][]float64, len(t.points)),
-		Faces:  make([]Face, 0, len(t.faces)),
-		Count:  len(t.faces), Binary: in.format == binarySTL,
-		Groups: Groups{Multi: []Defect{}, Open: []Defect{}, Winding: []Defect{}, Duplicate: []Defect{}, Flat: []Defect{}, Contact: []Defect{}},
+		Points:       make([][]float64, len(t.points)),
+		Faces:        make([]Face, 0, len(t.faces)),
+		ComponentIDs: make([]int, 0, len(t.faces)),
+		Count:        len(t.faces),
+		Binary:       in.format == binarySTL,
+		Groups:       Groups{Multi: []Defect{}, Open: []Defect{}, Winding: []Defect{}, Duplicate: []Defect{}, Flat: []Defect{}, Contact: []Defect{}},
 	}
 	for i := range t.points {
 		if err := ctx.Err(); err != nil {
@@ -52,19 +55,8 @@ func (t topology) view(ctx context.Context, in Input) (View, error) {
 		}
 		v.Points[i] = t.points[i][:]
 	}
-	for i := range t.faces {
-		if err := ctx.Err(); err != nil {
-			return View{}, err
-		}
-		if t.degenerate[i] {
-			v.FlatRecords = append(v.FlatRecords, i)
-		} else {
-			n := normal(in.facets[i].p)
-			v.Faces = append(v.Faces, Face{IDs: t.faces[i][:], Normal: n[:]})
-		}
-	}
 	var err error
-	v.Assessment, err = t.assess(ctx, in.facets, &v.Groups)
+	v.Assessment, err = t.assess(ctx, in.facets, &v)
 	if err != nil {
 		return View{}, err
 	}
@@ -91,18 +83,24 @@ func Inspect(ctx context.Context, data []byte) (View, error) {
 }
 
 // ScanView returns the CLI scan plus the matching indices in View.Faces.
-func ScanView(ctx context.Context, data []byte) (Intersections, [][2]int, error) {
+func ScanView(ctx context.Context, data []byte, solids bool) (Intersections, [][2]int, []ShellOrientation, error) {
 	in, err := Parse(ctx, data)
 	if err != nil {
-		return Intersections{}, nil, err
+		return Intersections{}, nil, nil, err
 	}
-	hits, err := in.Intersections(ctx)
+	var hits Intersections
+	var shells []ShellOrientation
+	if solids {
+		hits, shells, err = in.InspectSolids(ctx)
+	} else {
+		hits, err = in.Intersections(ctx)
+	}
 	if err != nil {
-		return Intersections{}, nil, err
+		return Intersections{}, nil, nil, err
 	}
 	drawable := make([][2]int, len(hits.Examples))
 	if len(drawable) == 0 {
-		return hits, drawable, nil
+		return hits, drawable, shells, nil
 	}
 	// View.Faces retains duplicate records and omits only degenerate ones.
 	// Map the bounded set of example IDs without rebuilding the topology.
@@ -115,7 +113,7 @@ func ScanView(ctx context.Context, data []byte) (Intersections, [][2]int, error)
 	next := 0
 	for id, f := range in.facets[:last+1] {
 		if err := ctx.Err(); err != nil {
-			return Intersections{}, nil, err
+			return Intersections{}, nil, nil, err
 		}
 		if _, needed := indices[id]; needed {
 			indices[id] = next
@@ -127,7 +125,7 @@ func ScanView(ctx context.Context, data []byte) (Intersections, [][2]int, error)
 	for i, pair := range hits.Examples {
 		drawable[i] = [2]int{indices[pair[0]], indices[pair[1]]}
 	}
-	return hits, drawable, nil
+	return hits, drawable, shells, nil
 }
 
 // Preview repairs without publishing. An empty format preserves the encoding.

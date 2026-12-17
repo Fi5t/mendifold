@@ -177,8 +177,33 @@ hr {
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+.scan-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  min-height: 30px;
+  margin-bottom: 5px;
+  cursor: pointer;
+}
+#independent-solids {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--blue);
+}
+#independent-solids:focus-visible {
+  outline: 3px solid #458bfb;
+  outline-offset: 2px;
+}
 .intersections > .row {
   justify-content: space-between;
+}
+.orientation {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
 }
 .intersections .row p {
   margin-top: 0;

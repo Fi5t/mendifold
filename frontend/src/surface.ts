@@ -8,21 +8,29 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 uniform vec3 right, up, eye, target;
 uniform vec2 zoom, pan;
-flat out float shade;
+layout(location=2) in float selected;
+uniform bool shellXray;
+flat out float shade, accent;
 void main() {
   vec3 p=position-target;
   vec2 xy=vec2(dot(p,right), dot(p,up));
   gl_Position=vec4(xy*zoom+pan, -2.0*dot(position,eye), 1.0);
+  accent=selected;
+  // Reserve the near half of the depth range for the focused shell in X-ray.
+  if(shellXray) gl_Position.z=0.5*gl_Position.z+0.5-selected;
   float d=dot(eye,normal);
   float lit=sign(d)*(0.55*d+0.69*dot(normal,up)-0.44*dot(normal,right));
   shade=105.0+89.0*lit+25.0*pow(max(0.0,lit),9.0)+24.0*pow(max(0.0,1.0-abs(d)),3.0);
 }`
 const fragment = `#version 300 es
 precision highp float;
-flat in float shade;
+flat in float shade, accent;
 out vec4 color;
 void main() {
-  color=vec4((shade+vec3(-12.0,3.0,17.0))/255.0,1.0);
+  vec3 rgb=accent>0.5 ? vec3(145.0+0.65*shade, 60.0+0.65*shade, 0.2*shade)
+                      : shade+vec3(-12.0,3.0,17.0);
+  // Tag the selected surface in the offscreen alpha channel.
+  color=vec4(rgb/255.0,1.0-0.5*accent);
 }`
 
 // The original relief filter compares opposing neighbors at two radii.
@@ -34,7 +42,14 @@ void main() {
 const relief = `#version 300 es
 precision highp float;
 uniform highp sampler2D surface, depths;
-uniform float scale;
+uniform float scale, rim;
+bool selectedAt(vec2 uv) {
+  return abs(texture(surface,uv).a-0.5)<0.1;
+}
+bool atRim(vec2 uv, vec2 d) {
+  return !selectedAt(uv+vec2(d.x,0)) || !selectedAt(uv-vec2(d.x,0))
+      || !selectedAt(uv+vec2(0,d.y)) || !selectedAt(uv-vec2(0,d.y));
+}
 out vec4 result;
 float pairAt(vec2 uv, vec2 delta, float center, float factor) {
   float a=(center-texture(depths,uv-delta).r)*factor;
@@ -46,6 +61,14 @@ void main() {
   vec2 uv=gl_FragCoord.xy/size;
   result=texture(surface,uv);
   if(result.a==0.0) return;
+  if(result.a<0.75) {
+    result.a=1.0;
+    vec2 d=vec2(rim)/size;
+    if(atRim(uv,2.0*d)) {
+      result.rgb=(atRim(uv,d) ? vec3(120.0,60.0,12.0) : vec3(255.0,214.0,87.0))/255.0;
+      return;
+    }
+  }
   float center=texture(depths,uv).r;
   float radius=ceil(min(size.x,size.y)*0.015);
   float shadow=0.0;
@@ -95,12 +118,17 @@ export function createSurface(canvas: HTMLCanvasElement) {
     const target = uniform('target'),
       zoom = uniform('zoom'),
       pan = uniform('pan')
+    const rim = gl.getUniformLocation(light, 'rim')
     const scale = gl.getUniformLocation(light, 'scale')
     gl.useProgram(light)
     gl.uniform1i(gl.getUniformLocation(light, 'depths'), 1)
+    const shellXray = uniform('shellXray')
+    let selected: number[] | undefined
+    const mask = gl.createBuffer()
     const buffer = gl.createBuffer()
     const fb = gl.createFramebuffer()
     dispose.push(
+      () => gl.deleteBuffer(mask),
       () => gl.deleteBuffer(buffer),
       () => gl.deleteFramebuffer(fb)
     )
@@ -132,7 +160,7 @@ export function createSurface(canvas: HTMLCanvasElement) {
     }
     return {
       release,
-      draw(model: Model, view: Projection, W: number, H: number) {
+      draw(model: Model, view: Projection, W: number, H: number, shell?: number[], xray = false) {
         const span = model.span || 1
         gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
         if (width !== W || height !== H) {
@@ -164,14 +192,28 @@ export function createSurface(canvas: HTMLCanvasElement) {
               for (let j = 0; j < 3; j++) data[offset++] = (model.points[id][j] - model.mid[j]) / span
               for (let j = 0; j < 3; j++) data[offset++] = normal[j]
             }
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
           gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
           if (gl.getError() !== gl.NO_ERROR) throw Error('Geometry upload failed')
           current = model
+        }
+        if (selected !== shell) {
+          if (shell) {
+            const flags = new Uint8Array(3 * model.faces.length)
+            for (const face of shell) flags.fill(1, 3 * face, 3 * face + 3)
+            gl.bindBuffer(gl.ARRAY_BUFFER, mask)
+            gl.bufferData(gl.ARRAY_BUFFER, flags, gl.DYNAMIC_DRAW)
+            gl.enableVertexAttribArray(2)
+            gl.vertexAttribPointer(2, 1, gl.UNSIGNED_BYTE, false, 0, 0)
+            if (gl.getError() !== gl.NO_ERROR) throw Error('Shell highlight upload failed')
+          } else gl.disableVertexAttribArray(2)
+          selected = shell
         }
         const { camera, w, h } = view
         gl.enable(gl.DEPTH_TEST)
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
         gl.useProgram(mesh)
+        gl.uniform1i(shellXray, shell && xray ? 1 : 0)
         gl.uniform3fv(right, view.right)
         gl.uniform3fv(up, view.up)
         gl.uniform3fv(eye, view.eye)
@@ -185,7 +227,8 @@ export function createSurface(canvas: HTMLCanvasElement) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.disable(gl.DEPTH_TEST)
         gl.useProgram(light)
-        gl.uniform1f(scale, (view.scale * span * W) / w)
+        gl.uniform1f(rim, Math.max(1, Math.round(W / w)))
+        gl.uniform1f(scale, (view.scale * span * W * (shell && xray ? 2 : 1)) / w)
         gl.drawArrays(gl.TRIANGLES, 0, 3)
       },
     }

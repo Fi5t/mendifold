@@ -35,12 +35,19 @@ function drawableLookup({ count, faces, flat_records: flat = [] }: Model) {
 export type Format = '' | 'ascii' | 'binary'
 type Result = Promise<DocumentResult | null>
 
+export interface ShellOrientation {
+  status: 'outward' | 'likely_inverted' | 'indeterminate'
+  reason: string
+  records: number[]
+}
+
 export interface ScanResult {
   document: string
   pairs: number
   faces: number
   examples: Pair[]
   drawable: Pair[]
+  shells?: ShellOrientation[]
 }
 
 type CheckState<T> =
@@ -49,7 +56,26 @@ type CheckState<T> =
   | { status: 'complete'; result: T }
 
 export type ScanState = CheckState<ScanResult>
-function checkScan(result: ScanResult, model: Model) {
+function checkShells(shells: ShellOrientation[] | undefined, model: Model, face: (record: number) => number) {
+  const invalid = Error('The shell records do not match this model. Try scanning again.')
+  if (!Array.isArray(shells) || shells.length !== model.components.length) throw invalid
+  for (const [index, { status, reason, records }] of shells.entries()) {
+    const component = model.components[index]
+    if (
+      !['outward', 'likely_inverted', 'indeterminate'].includes(status) ||
+      typeof reason !== 'string' ||
+      !reason.trim() ||
+      !Array.isArray(records) ||
+      records.length !== component.length
+    )
+      throw invalid
+    for (let i = 0; i < records.length; i++) {
+      if (face(records[i]) !== component[i]) throw invalid
+    }
+  }
+}
+
+function checkScan(result: ScanResult, model: Model, solids: boolean) {
   const { pairs, faces, examples, drawable } = result
   const face = drawableLookup(model)
   const valid = (pair: Pair, count: number) =>
@@ -80,6 +106,8 @@ function checkScan(result: ScanResult, model: Model) {
     )
   )
     throw Error('The scan result does not match this model. Try scanning again.')
+  if (solids) checkShells(result.shells, model, face)
+  else if (result.shells !== undefined) throw Error('Unexpected shell orientation result.')
 }
 
 export interface Bridge {
@@ -89,6 +117,7 @@ export interface Bridge {
   Import(job: string, name: string, data: string): Result
   Preview(job: string, source: string, format: Format): Result
   Scan(job: string, document: string): Promise<ScanResult>
+  ScanSolids(job: string, document: string): Promise<ScanResult>
   Cancel(job: string): Promise<void>
   Save(candidate: string): Promise<{ path: string; warning?: string }>
 }
@@ -306,13 +335,13 @@ export class Inspector {
     })
   }
 
-  scan() {
+  scan(solids = false) {
     return this.runScan<ScanResult>(
-      'Scanning for intersections…',
+      solids ? 'Checking intersections and shell orientation…' : 'Scanning for intersections…',
       (state, id) => ({ scans: { ...this.state.scans, [id]: state } }),
       async (bridge, token, model) => {
-        const result = await bridge.Scan(token, model.id)
-        checkScan(result, model)
+        const result = await (solids ? bridge.ScanSolids(token, model.id) : bridge.Scan(token, model.id))
+        checkScan(result, model, solids)
         return result
       }
     )
@@ -357,12 +386,22 @@ export class Inspector {
     this.focusScan(scene, { intersection: { index, drawable } })
   }
 
+  focusShell(index: number) {
+    const { scene, scans } = this.state
+    if (!scene) return
+    const scan = scans[scene.model.id]
+    if (scan?.status !== 'complete') return
+    if (!scan.result.shells?.[index]) return
+    const drawable = scene.model.components[index]
+    if (drawable) this.focusScan(scene, { shell: { index, drawable } })
+  }
+
   private focusScan(
     scene: Scene,
     target:
-      { intersection: NonNullable<Selection['intersection']> }
+      { intersection: NonNullable<Selection['intersection']> } | { shell: NonNullable<Selection['shell']> }
   ) {
-    const { drawable } = target.intersection
+    const { drawable } = 'shell' in target ? target.shell : target.intersection
     const { model, selection } = scene
     this.updateScene({
       selection: {
@@ -374,6 +413,10 @@ export class Inspector {
       },
       ...focusAt(scene.camera, faceBounds(model, drawable)),
     })
+  }
+
+  clearShell() {
+    this.clearPair()
   }
 
   clearPair() {
@@ -409,7 +452,7 @@ export class Inspector {
     const previous = original.selection.previous
     // A rescan during comparison may have invalidated the prior highlight.
     const scan = scans[original.model.id]
-    const stale = scan?.status !== 'complete'
+    const stale = scan?.status !== 'complete' || (original.selection.shell && !scan.result.shells)
     const scene = previous && stale ? { ...original, selection: previous } : original
     this.set({ scene, preview: null, scans, error: null, notice: null })
   }
@@ -451,6 +494,7 @@ export class Inspector {
       scene.xray === next.xray &&
       s.kind === t.kind &&
       s.intersection === t.intersection &&
+      s.shell === t.shell &&
       s.area === t.area &&
       s.edge === t.edge
     if (cameraOnly && next.camera === a) return
