@@ -203,10 +203,12 @@ hr {
 #guidance-detail .row {
   margin-bottom: 8px;
 }
-#guidance-detail p {
+#guidance-detail p,
+#near-detail p {
   margin-top: 2px;
 }
-#guidance-detail .coords {
+#guidance-detail .coords,
+#near-detail .coords {
   display: flex;
   flex-wrap: wrap;
   column-gap: 1em;
@@ -247,7 +249,8 @@ hr + #shell-browser {
 .intersections {
   margin-top: 14px;
 }
-.intersections {
+.intersections,
+.nearby {
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
@@ -271,15 +274,28 @@ hr + #shell-browser {
   outline: 3px solid #458bfb;
   outline-offset: 2px;
 }
-.intersections > .row {
+.intersections > .row,
+.nearby .row {
   justify-content: space-between;
 }
-.orientation {
+.nearby .row {
+  flex-wrap: wrap;
+}
+#near-hint [aria-hidden] {
+  white-space: nowrap;
+}
+#near-detail {
+  margin-block: 8px;
+  user-select: text;
+}
+.orientation,
+.nearby {
   border-top: 1px solid var(--line);
   margin-top: 12px;
   padding-top: 12px;
 }
-.intersections .row p {
+.intersections .row p,
+.nearby .row p {
   margin-top: 0;
 }
 .intersections p svg,
@@ -293,6 +309,7 @@ hr + #shell-browser {
   margin-top: 8px;
 }
 #scan[aria-disabled='true'],
+#scan-near[aria-disabled='true'],
 #preview-hole[aria-disabled='true'],
 #repair[aria-disabled='true'] {
   cursor: default;

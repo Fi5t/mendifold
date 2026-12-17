@@ -582,6 +582,116 @@ function Intersections({ ui, state }: Props) {
   )
 }
 
+function NearbyVertices({ ui, state }: Props) {
+  const { model, selection } = state.scene!
+  const scan = state.near?.[model.id]
+  const result =
+    scan?.status === 'complete' && scan.result.document === model.id ? scan.result.near_vertices : null
+  const busy = !!state.job || state.saving || scan?.status === 'running'
+  const index = selection.near?.index ?? 0
+  const pair = result?.examples[index]
+  const focusButton = useRef<HTMLButtonElement>(null)
+  let status = 'Not scanned'
+  if (scan?.status === 'running') status = 'Scanning…'
+  if (scan?.status === 'canceled') status = 'Scan canceled · Incomplete'
+  if (scan?.status === 'failed') status = 'Scan failed. ' + scan.message
+  if (result) {
+    const count = result.boundary_vertices
+    const vertices = count === 1 ? '1 boundary vertex' : number(count) + ' boundary vertices'
+    status = plural(result.pairs, 'pair') + ' · ' + vertices
+  }
+
+  return (
+    <section className="nearby" aria-label="Nearby vertices">
+      <div className="row">
+        <div>
+          <h2>Nearby vertices</h2>
+          <p>Experimental advisory</p>
+        </div>
+        <button
+          id="scan-near"
+          aria-label={(result ? 'Scan again' : 'Scan') + ' for nearby vertices'}
+          aria-describedby="near-hint"
+          aria-disabled={busy}
+          onClick={() => {
+            if (!busy) ui.scanNear()
+          }}
+        >
+          {result ? 'Scan again' : 'Scan'}
+        </button>
+      </div>
+      <p id="near-hint">
+        Gaps may be intentional. The scan shows nonadjacent boundary vertices where{' '}
+        <span aria-hidden="true">0 &lt; d/L ≤ 2⁻²⁰</span>
+        <span className="sr-only">
+          d divided by L is positive and at most two to the power of minus twenty
+        </span>
+        . Here d is the gap in model units and L is the shortest positive edge length at either vertex.
+      </p>
+      <p role="status" aria-atomic="true">
+        <span className="sr-only">Nearby vertices. </span>
+        {status}
+        {result && result.pairs > result.examples.length && (
+          <> · First {number(result.examples.length)} of {number(result.pairs)} pairs available for review.</>
+        )}
+      </p>
+      {result && pair && (
+        <>
+          <div id="near-detail" role="status" aria-atomic="true">
+            Example {number(index + 1)} of {number(result.examples.length)}
+            {selection.near && ' · Selected'}
+            <p>
+              Distance d {pair.distance ?? 'unavailable'}
+              <br />
+              Scale L {pair.scale ?? 'unavailable'}
+              <br />
+              Ratio d/L {pair.ratio ?? 'unavailable'}
+            </p>
+            {pair.points.map((point, i) => (
+              <div className="coords" key={pair.ids[i]}>
+                <b>Vertex ID {pair.ids[i]}</b>
+                {point.map((x, axis) => (
+                  <span key={axis}>{'XYZ'[axis] + ' ' + x}</span>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="row">
+            <button
+              id="focus-near"
+              ref={focusButton}
+              aria-describedby="near-detail"
+              onClick={() => ui.focusNear(index)}
+            >
+              <Icon name="target" />
+              Focus nearby pair
+            </button>
+            <Navigation
+              id="near"
+              index={index}
+              total={result.examples.length}
+              unit="nearby pair"
+              pick={(i) => ui.focusNear(i)}
+            />
+          </div>
+          {selection.near && (
+            <button
+              id="clear-near"
+              className="flat"
+              onClick={() => {
+                ui.clearPair()
+                focusButton.current?.focus()
+              }}
+            >
+              Back to checks
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 export function Panel({ ui, state }: Props) {
   const { scene, preview, job, saving, refusal } = state
   const [format, setFormat] = useState<Format>('')
@@ -646,6 +756,7 @@ export function Panel({ ui, state }: Props) {
         })}
         <ShellBrowser ui={ui} scene={scene} />
         <Intersections ui={ui} state={state} />
+        {model.groups.open.length > 0 && <NearbyVertices ui={ui} state={state} />}
         <Location ui={ui} scene={scene} />
         {!preview && <AllChecks scene={scene} />}
         <div className="sr-only" role="status">
@@ -661,6 +772,7 @@ export function Panel({ ui, state }: Props) {
               number(model.areas[kind].length)
             : !refusal &&
               !scene.selection.intersection &&
+              !scene.selection.near &&
               !scene.selection.shell &&
               passed(model) &&
               'Edge checks passed.'}

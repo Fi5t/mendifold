@@ -154,6 +154,7 @@ export type Selection = {
   edge: number | null
   component?: number
   intersection?: { index: number; drawable: Pair }
+  near?: { index: number; ids: Pair }
   shell?: { index: number; drawable: number[] }
   cap?: [number]
   guidance?: { index: number; location: RepairLocation }

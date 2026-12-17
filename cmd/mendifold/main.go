@@ -14,21 +14,22 @@ import (
 )
 
 const usage = `Usage:
-  mendifold inspect [--deep] [--independent-solids] [--json] INPUT.stl
+  mendifold inspect [--deep] [--independent-solids] [--near-vertices] [--json] INPUT.stl
   mendifold repair --output OUTPUT.stl [--format binary|ascii] [--guidance] [--json] INPUT.stl
   mendifold --help
   mendifold --version
 
+  --near-vertices  Find close, distinct boundary vertices (advisory, JSON schema 5).
   --guidance  Include structured repair refusals in JSON (schema 4).
   --deep  Scan for intersecting faces. Exit status still reflects edge checks.
   --independent-solids  Check shell orientation as separate solids. Includes --deep.
 `
 
 type options struct {
-	command, input, output string
-	format                 string
-	json                   bool
-	deep, solids, guidance bool
+	command, input, output       string
+	format                       string
+	json                         bool
+	deep, solids, guidance, near bool
 }
 
 func parseOptions(args []string) (options, error) {
@@ -58,6 +59,11 @@ func parseOptions(args []string) (options, error) {
 				}
 				o.deep = true
 				o.solids = o.solids || key == "--independent-solids"
+			case "--near-vertices":
+				if o.command != "inspect" || hasValue {
+					return o, fmt.Errorf("--near-vertices takes no value and is only valid for inspect")
+				}
+				o.near = true
 			case "--guidance":
 				if o.command != "repair" || hasValue {
 					return o, fmt.Errorf("--guidance takes no value and is only valid for repair")
@@ -117,6 +123,7 @@ type report struct {
 	After         *mesh.Assessment        `json:"after"`
 	Output        *string                 `json:"output"`
 	Reason        *string                 `json:"reason"`
+	NearVertices  *mesh.Proximity         `json:"near_vertices,omitempty"`
 	Refusal       *mesh.Refusal           `json:"refusal,omitempty"`
 	Intersections *mesh.Intersections     `json:"intersections,omitempty"`
 	Shells        []mesh.ShellOrientation `json:"shells,omitzero"`
@@ -146,6 +153,22 @@ func printReport(w io.Writer, jsonOutput bool, r report) error {
 		}
 		for i, shell := range r.Shells {
 			if _, err := fmt.Fprintf(w, "Shell %d (%d faces): %s — %s\n", i+1, len(shell.Records), strings.ReplaceAll(shell.Status, "_", " "), shell.Reason); err != nil {
+				return err
+			}
+		}
+	}
+	if near := r.NearVertices; near != nil {
+		if _, err := fmt.Fprintf(w, "Nearby boundary vertex pairs: %d among %d boundary vertices (advisory, distance/local scale <= %g, showing %d)\n", near.Pairs, near.BoundaryVertices, near.Threshold, len(near.Examples)); err != nil {
+			return err
+		}
+		measurement := func(v *float64) string {
+			if v == nil {
+				return "outside numeric range"
+			}
+			return fmt.Sprint(*v)
+		}
+		for _, p := range near.Examples {
+			if _, err := fmt.Fprintf(w, "Vertices %d and %d (zero-based) at %v and %v, distance %s, local scale %s, ratio %s\n", p.IDs[0], p.IDs[1], p.Points[0], p.Points[1], measurement(p.Distance), measurement(p.Scale), measurement(p.Ratio)); err != nil {
 				return err
 			}
 		}
@@ -223,6 +246,14 @@ func (cmd command) complete(ctx context.Context, o options, input mesh.Input, be
 		}
 		r.SchemaVersion = 2
 		r.Intersections = &hits
+	}
+	if o.near {
+		near, err := input.NearVertices(ctx)
+		if err != nil {
+			return cmd.fail(4, err)
+		}
+		r.SchemaVersion = 5
+		r.NearVertices = &near
 	}
 	exit := 0
 	switch {

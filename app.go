@@ -404,6 +404,25 @@ func (a *App) scan(job, document string, solids bool) (*ScanResult, error) {
 	})
 }
 
+type NearResult struct {
+	Document     string         `json:"document"`
+	NearVertices mesh.Proximity `json:"near_vertices"`
+}
+
+func (a *App) ScanNear(job, document string) (*NearResult, error) {
+	return readScan(a, job, document, "Checking boundary vertices for small gaps…", func(ctx context.Context, data []byte) (*NearResult, error) {
+		in, err := mesh.Parse(ctx, data)
+		if err != nil {
+			return nil, err
+		}
+		near, err := in.NearVertices(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &NearResult{Document: document, NearVertices: near}, nil
+	})
+}
+
 // Resolve both scan types against an immutable snapshot and check its
 // lifetime again before exposing any measurements to the viewer.
 func readScan[T any](a *App, job, document, stage string, scan func(context.Context, []byte) (*T, error)) (*T, error) {

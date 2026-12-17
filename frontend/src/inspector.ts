@@ -101,12 +101,85 @@ export interface ScanResult {
   shells?: ShellOrientation[]
 }
 
+export interface NearPair {
+  ids: Pair
+  points: number[][]
+  distance: number | null
+  scale: number | null
+  ratio: number | null
+}
+export interface Proximity {
+  threshold: number
+  boundary_vertices: number
+  pairs: number
+  examples: NearPair[]
+}
+export interface NearResult {
+  document: string
+  near_vertices: Proximity
+}
 type CheckState<T> =
   | { status: 'running' | 'canceled' }
   | { status: 'failed'; message: string }
   | { status: 'complete'; result: T }
 
 export type ScanState = CheckState<ScanResult>
+export type NearState = CheckState<NearResult>
+
+// Coordinates must correspond to this document, even when point IDs
+// happen to be reused. The engine alone decides numerical inclusion.
+function checkNear(result: NearResult, model: Model) {
+  const invalid = Error('The boundary vertex report does not match this model. Try scanning again.')
+  const { threshold, boundary_vertices: count, pairs, examples } = result.near_vertices
+  const boundary = new Set<number>()
+  for (const { ids } of model.groups.open) for (const id of ids) boundary.add(id)
+  if (
+    result.document !== model.id ||
+    threshold !== 2 ** -20 ||
+    count !== boundary.size ||
+    !Number.isSafeInteger(pairs) ||
+    pairs < 0 ||
+    pairs > (count * (count - 1)) / 2 ||
+    !Array.isArray(examples) ||
+    examples.length !== Math.min(100, pairs)
+  )
+    throw invalid
+  if (!pairs) return
+  // Point IDs are bounded by the desktop triangle limit.
+  const key = (a: number, b: number) => Math.min(a, b) * model.points.length + Math.max(a, b)
+  const seen = new Set<number>()
+  let previous = -1
+  for (const { ids, points, distance, scale, ratio } of examples) {
+    if (
+      !Array.isArray(ids) ||
+      ids.length !== 2 ||
+      ids[0] >= ids[1] ||
+      !Array.isArray(points) ||
+      points.length !== 2 ||
+      [distance, scale, ratio].some((x) => x !== null && (!Number.isFinite(x) || x <= 0)) ||
+      (ratio !== null && ratio > threshold)
+    )
+      throw invalid
+    for (const [i, id] of ids.entries()) {
+      const p = points[i]
+      if (
+        !boundary.has(id) ||
+        !Array.isArray(p) ||
+        p.length !== 3 ||
+        p.some((v, k) => v !== model.points[id][k])
+      )
+        throw invalid
+    }
+    const pair = key(ids[0], ids[1])
+    if (pair <= previous) throw invalid
+    seen.add(pair)
+    previous = pair
+  }
+  for (const { ids } of model.faces) {
+    for (let i = 0; i < 3; i++) if (seen.has(key(ids[i], ids[(i + 1) % 3]))) throw invalid
+  }
+}
+
 function checkShells(shells: ShellOrientation[] | undefined, model: Model, face: (record: number) => number) {
   const invalid = Error('The shell records do not match this model. Try scanning again.')
   if (!Array.isArray(shells) || shells.length !== model.components.length) throw invalid
@@ -171,6 +244,7 @@ export interface Bridge {
   PreviewGuided?(job: string, source: string, format: Format): Promise<PreviewResult>
   Scan(job: string, document: string): Promise<ScanResult>
   ScanSolids(job: string, document: string): Promise<ScanResult>
+  ScanNear?(job: string, document: string): Promise<NearResult>
   Cancel(job: string): Promise<void>
   Save(candidate: string): Promise<{ path: string; warning?: string }>
 }
@@ -228,6 +302,7 @@ interface Preview {
 
 export interface State {
   scans: Record<string, ScanState>
+  near: Record<string, NearState>
   scene: Scene | null
   sample: boolean
   preview: Preview | null
@@ -246,6 +321,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export class Inspector {
   private state: State = {
     scans: {},
+    near: {},
     scene: null,
     sample: false,
     preview: null,
@@ -289,7 +365,7 @@ export class Inspector {
   }
 
   cancel() {
-    const { job, scene, scans } = this.state
+    const { job, scene, scans, near } = this.state
     if (!job) return
     const serial = this.serial
     // Invalidate first. Even a rejected Cancel or late successful result is stale.
@@ -299,6 +375,7 @@ export class Inspector {
       stage: '',
       notice: 'Canceled.',
       scans: id && scans[id]?.status === 'running' ? { ...scans, [id]: { status: 'canceled' } } : scans,
+      near: id && near[id]?.status === 'running' ? { ...near, [id]: { status: 'canceled' } } : near,
     })
     this.reader?.abort()
     void this.bridge()
@@ -342,6 +419,7 @@ export class Inspector {
         this.set({
           scene: { model, selection, camera: fit(model), overlay: true, xray: false },
           scans: {},
+          near: {},
           preview: null,
           sample: action === 'sample',
         })
@@ -462,6 +540,19 @@ export class Inspector {
     )
   }
 
+  scanNear() {
+    return this.runScan<NearResult>(
+      'Checking boundary vertices for small gaps…',
+      (state, id) => ({ near: { ...this.state.near, [id]: state } }),
+      async (bridge, token, model) => {
+        if (!bridge.ScanNear) throw Error('Vertex proximity is unavailable in this desktop version.')
+        const result = await bridge.ScanNear(token, model.id)
+        checkNear(result, model)
+        return result
+      }
+    )
+  }
+
   private async runScan<T>(
     stage: string,
     update: (state: CheckState<T>, id: string) => Partial<State>,
@@ -489,6 +580,25 @@ export class Inspector {
     }
     if (this.state.job !== token || this.state.scene?.model !== model) return
     this.set({ job: null, stage: '', ...update(outcome, model.id) })
+  }
+
+  focusNear(index: number) {
+    const { scene, near, job } = this.state
+    if (!scene || job) return
+    const scan = near[scene.model.id]
+    if (scan?.status !== 'complete') return
+    const pair = scan.result.near_vertices.examples[index]
+    if (!pair) return
+    this.updateScene({
+      selection: {
+        kind: null,
+        area: 0,
+        edge: null,
+        near: { index, ids: pair.ids },
+        previous: scene.selection.previous ?? scene.selection,
+      },
+      ...focusAt(scene.camera, bounds(pair.points)),
+    })
   }
 
   focusGuidance(index: number) {
@@ -562,7 +672,8 @@ export class Inspector {
     const wasAfter = scene.model === preview.candidate
     if (wasAfter === after) return
     if (
-      this.state.scans[scene.model.id]?.status === 'running'
+      this.state.scans[scene.model.id]?.status === 'running' ||
+      this.state.near[scene.model.id]?.status === 'running'
     )
       this.cancel()
     this.set({
@@ -580,13 +691,17 @@ export class Inspector {
     if (!preview || saving || job) return
     const scans = { ...this.state.scans }
     delete scans[preview.candidate.id]
+    const near = { ...this.state.near }
+    delete near[preview.candidate.id]
     const original = preview.original
     const previous = original.selection.previous
     // A rescan during comparison may have invalidated the prior highlight.
     const scan = scans[original.model.id]
-    const stale = scan?.status !== 'complete' || (original.selection.shell && !scan.result.shells)
+    const stale = original.selection.near
+      ? near[original.model.id]?.status !== 'complete'
+      : scan?.status !== 'complete' || (original.selection.shell && !scan.result.shells)
     const scene = previous && stale ? { ...original, selection: previous } : original
-    this.set({ scene, preview: null, scans, error: null, notice: null })
+    this.set({ scene, preview: null, scans, near, error: null, notice: null })
   }
 
   async save() {
@@ -626,6 +741,7 @@ export class Inspector {
       scene.xray === next.xray &&
       s.kind === t.kind &&
       s.intersection === t.intersection &&
+      s.near === t.near &&
       s.shell === t.shell &&
       s.cap === t.cap &&
       s.guidance === t.guidance &&

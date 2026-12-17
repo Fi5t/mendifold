@@ -147,6 +147,39 @@ export function drawOverlay(
     }
   }
   const markers: Marker[] = []
+  if (overlay && scene.selection.near) {
+    // Keep both markers at their true projected locations. When the gap
+    // is subpixel the rings nest and the ID labels still point to each end.
+    const ids = scene.selection.near.ids
+    const ps = ids.map((id) => project(model.points[id]))
+    const close = Math.hypot(ps[0][0] - ps[1][0], ps[0][1] - ps[1][1]) < 20
+    ctx.font = '600 12px -apple-system, sans-serif'
+    for (let i = 0; i < 2; i++) {
+      const p = ps[i]
+      const [x, y] = p
+      if (x < -14 || x > w + 14 || y < -14 || y > h + 14) continue
+      const behind = hidden(p)
+      if (behind && !xr) continue
+      const color = i === 0 ? '#ffb328' : '#42d9ff'
+      const label = 'ID ' + ids[i]
+      const width = ctx.measureText(label).width + 18
+      const side = x < ps[1 - i][0] || (x === ps[1 - i][0] && i === 0) ? -1 : 1
+      const tx = clamp(x + (side < 0 ? -width - 28 : 28), 4, Math.max(4, w - width - 4))
+      const ty = clamp(y + (i === 0 ? -38 : 38), 18, h - 18)
+      line(p, [tx + width / 2, ty], '#202b39', 3, behind)
+      line(p, [tx + width / 2, ty], color, 1.5, behind)
+      ctx.fillStyle = '#202b39'
+      ctx.beginPath()
+      if (ctx.roundRect) ctx.roundRect(tx, ty - 13, width, 26, 6)
+      else ctx.rect(tx, ty - 13, width, 26)
+      ctx.fill()
+      ctx.fillStyle = color
+      ctx.fillText(label, tx + 9, ty + 4)
+      const radius = close ? (i === 0 ? 12 : 5) : 8
+      ring(x, y, radius, 'transparent', '#202b39', 6, behind)
+      ring(x, y, radius, 'transparent', color, 3, behind)
+    }
+  }
   if (overlay && scene.selection.cap) {
     outline(model.faces[scene.selection.cap[0]].ids, '#ffb328', true)
   }
