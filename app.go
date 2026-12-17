@@ -318,6 +318,15 @@ func (a *App) PreviewGuided(job, source, format string) (*PreviewResult, error) 
 	return a.preview(job, source, format, "Repairing and verifying serialized geometry…", mesh.Preview)
 }
 
+// PreviewHole is a separate explicit request. Missing or invalid point IDs
+// must go through the hole verifier as well, never through ordinary repair.
+func (a *App) PreviewHole(job, source, format string, vertices []int) (*PreviewResult, error) {
+	return a.preview(job, source, format, "Checking the opening and verifying the added face…",
+		func(ctx context.Context, data []byte, format string) ([]byte, mesh.View, error) {
+			return mesh.PreviewHole(ctx, data, format, vertices)
+		})
+}
+
 func (a *App) preview(job, source, format, stage string,
 	prepare func(context.Context, []byte, string) ([]byte, mesh.View, error)) (*PreviewResult, error) {
 	a.mu.Lock()

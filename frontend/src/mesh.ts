@@ -120,6 +120,27 @@ export function passed(model: Model) {
   return model.assessment.edge_valid && kinds.every((k) => k === 'contact' || !model.groups[k].length)
 }
 
+// The inspector only offers selection. Go independently checks the loop,
+// its incident fans, and the proposed surface before returning any bytes.
+export function holeVertices(model: Model): number[] | null {
+  const { open } = model.groups
+  if (
+    model.faces.length < 3 ||
+    open.length !== 3 ||
+    kinds.some((k) => k !== 'open' && model.groups[k].length)
+  )
+    return null
+  const degree = new Map<number, number>()
+  for (const { ids } of open) {
+    if (ids.length !== 2 || ids[0] === ids[1]) return null
+    for (const id of ids) {
+      if (!Number.isInteger(id) || !model.points[id]) return null
+      degree.set(id, (degree.get(id) ?? 0) + 1)
+    }
+  }
+  return degree.size === 3 && [...degree.values()].every((n) => n === 2) ? [...degree.keys()] : null
+}
+
 export type Pair = [number, number]
 export interface RepairLocation {
   kind: 'point' | 'edge' | 'face' | 'region'
@@ -134,6 +155,7 @@ export type Selection = {
   component?: number
   intersection?: { index: number; drawable: Pair }
   shell?: { index: number; drawable: number[] }
+  cap?: [number]
   guidance?: { index: number; location: RepairLocation }
   previous?: Selection
 }
@@ -156,6 +178,7 @@ export interface Scene {
 export function highlightedFaces(scene: Scene) {
   const { selection, model, overlay } = scene
   if (!overlay) return undefined
+  if (selection.cap) return selection.cap
   return selection.component === undefined ? selection.shell?.drawable : model.components[selection.component]
 }
 

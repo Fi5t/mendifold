@@ -147,6 +147,9 @@ export function drawOverlay(
     }
   }
   const markers: Marker[] = []
+  if (overlay && scene.selection.cap) {
+    outline(model.faces[scene.selection.cap[0]].ids, '#ffb328', true)
+  }
   if (overlay && scene.selection.guidance) {
     const { kind, points } = scene.selection.guidance.location
     const color = kind === 'region' ? '#42d9ff' : '#ffb328'

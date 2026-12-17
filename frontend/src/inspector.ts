@@ -3,6 +3,7 @@ import {
   faceBounds,
   fit,
   focusAt,
+  holeVertices,
   initialSelection,
   norm,
   passed,
@@ -166,6 +167,7 @@ export interface Bridge {
   Drop(job: string, token: string): Result
   Import(job: string, name: string, data: string): Result
   Preview(job: string, source: string, format: Format): Result
+  PreviewHole?(job: string, source: string, format: Format, vertices: number[]): Promise<PreviewResult>
   PreviewGuided?(job: string, source: string, format: Format): Promise<PreviewResult>
   Scan(job: string, document: string): Promise<ScanResult>
   ScanSolids(job: string, document: string): Promise<ScanResult>
@@ -197,7 +199,27 @@ export function subscribeRuntime(ui: Inspector, runtime: Runtime) {
   }
 }
 
+// Point IDs follow first use. An append-only fill must preserve every
+// original ID in order, even if the output encoding was changed.
+function matchesFill(source: Model, candidate: Model) {
+  const vertices = holeVertices(source)
+  const ids = candidate.faces.at(-1)?.ids
+  return (
+    vertices &&
+    ids?.length === 3 &&
+    vertices.every((id) => ids.includes(id)) &&
+    candidate.count === source.count + 1 &&
+    candidate.faces.length === candidate.count &&
+    candidate.components.length === source.components.length &&
+    !candidate.groups.contact.length &&
+    candidate.points.length === source.points.length &&
+    source.points.every((p, i) => p.every((v, j) => v === candidate.points[i][j])) &&
+    source.faces.every(({ ids }, i) => ids.every((id, j) => id === candidate.faces[i].ids[j]))
+  )
+}
+
 interface Preview {
+  hole?: boolean
   original: Scene
   candidate: Model
   before: Selection
@@ -288,7 +310,7 @@ export class Inspector {
   }
 
   private async run(
-    action: 'load' | 'sample' | 'preview',
+    action: 'load' | 'sample' | 'preview' | 'fill',
     stage: string,
     request: (job: string) => Promise<DocumentResult | PreviewResult | null>
   ) {
@@ -300,7 +322,9 @@ export class Inspector {
     try {
       const result = await request(job)
       if (job !== this.state.job || !result) return
-      const previewing = action === 'preview'
+      const hole = action === 'fill'
+      const previewing = action === 'preview' || hole
+      if (hole && !('source' in result)) throw Error('Missing fill verification. The original is still open.')
       let document: DocumentResult
       if ('source' in result) {
         const model = this.state.scene?.model
@@ -328,6 +352,7 @@ export class Inspector {
       const contacts = model.assessment.disconnected_vertex_links
       if (
         !passed(model) ||
+        (hole && !matchesFill(original.model, model)) ||
         model.id === original.model.id ||
         (contacts !== undefined && contacts !== model.groups.contact.length)
       )
@@ -342,13 +367,15 @@ export class Inspector {
           0
         )
       }
+      if (hole) selection.cap = [model.faces.length - 1]
       this.set({
-        scene: { ...original, model, selection, overlay: true, xray: original.xray },
+        scene: { ...original, model, selection, overlay: true, xray: hole || original.xray },
         preview: {
           original,
           candidate: model,
           before: original.selection,
           after: selection,
+          hole,
         },
       })
     } catch (error) {
@@ -399,6 +426,28 @@ export class Inspector {
         ? bridge.PreviewGuided(job, scene.model.id, format)
         : bridge.Preview(job, scene.model.id, format)
     })
+  }
+
+  previewHole(format: Format) {
+    const { scene, preview, job } = this.state
+    if (!scene || preview || job) return
+    const vertices = holeVertices(scene.model)
+    if (!vertices) return
+    return this.run('fill', 'Checking the proposed face…', (job) => {
+      const bridge = this.bridge()
+      if (!bridge.PreviewHole) throw Error('Fill preview is unavailable in this desktop version.')
+      return bridge.PreviewHole(job, scene.model.id, format, vertices)
+    })
+  }
+
+  focusHole() {
+    const { scene, preview } = this.state
+    if (!scene || !preview?.hole) return
+    const { candidate } = preview
+    const cap: [number] = [candidate.faces.length - 1]
+    const selection = initialSelection(scene.model)
+    if (scene.model === candidate) selection.cap = cap
+    this.updateScene({ selection, ...focusAt(scene.camera, faceBounds(candidate, cap)) })
   }
 
   scan(solids = false) {
@@ -578,6 +627,7 @@ export class Inspector {
       s.kind === t.kind &&
       s.intersection === t.intersection &&
       s.shell === t.shell &&
+      s.cap === t.cap &&
       s.guidance === t.guidance &&
       s.component === t.component &&
       s.area === t.area &&
@@ -589,7 +639,7 @@ export class Inspector {
     const scene = this.state.scene
     if (!scene?.model.components[index]) return
     const selection = scene.selection.previous ?? scene.selection
-    this.updateScene({ selection: { ...selection, component: index }, overlay: true })
+    this.updateScene({ selection: { ...selection, cap: undefined, component: index }, overlay: true })
   }
 
   stepComponent(delta: number) {

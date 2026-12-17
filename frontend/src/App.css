@@ -282,7 +282,8 @@ hr + #shell-browser {
 .intersections .row p {
   margin-top: 0;
 }
-.intersections p svg {
+.intersections p svg,
+#hole-warning svg {
   width: 15px;
   height: 15px;
   vertical-align: text-bottom;
@@ -292,6 +293,7 @@ hr + #shell-browser {
   margin-top: 8px;
 }
 #scan[aria-disabled='true'],
+#preview-hole[aria-disabled='true'],
 #repair[aria-disabled='true'] {
   cursor: default;
   opacity: 0.45;
@@ -328,6 +330,21 @@ details {
 #actions .flat {
   width: 100%;
   margin-top: 6px;
+}
+.preview-actions {
+  flex-wrap: wrap;
+}
+.preview-actions .primary {
+  flex: 2 1 auto;
+  width: auto;
+}
+#preview-hole {
+  flex: 1 1 auto;
+  min-height: 44px;
+}
+#focus-hole {
+  width: 100%;
+  margin-top: 8px;
 }
 footer {
   border-top: 1px solid var(--line);

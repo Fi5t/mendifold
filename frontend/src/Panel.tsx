@@ -1,13 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from './Icon'
 import type { Format, Inspector, ShellOrientation, State } from './inspector'
-import { checks, kinds, norm, number, passed, plural, vec } from './mesh'
+import { checks, holeVertices, kinds, norm, number, passed, plural, vec } from './mesh'
 import type { Scene } from './mesh'
 
 type Props = { ui: Inspector; state: State }
 
+function HoleWarning({ filled = false }: { filled?: boolean }) {
+  return (
+    <p id="hole-warning">
+      <Icon name="warning" color="var(--amber)" />
+      {filled && <strong>1 face added. </strong>}
+      This triangular opening may be intentional.
+    </p>
+  )
+}
+
 function Compare({ ui, state }: Props) {
-  const { original, candidate } = state.preview!
+  const { original, candidate, hole } = state.preview!
   const after = state.scene!.model === candidate
   const beforeCount = original.model.groups.contact.length
   const afterCount = candidate.groups.contact.length
@@ -31,11 +41,21 @@ function Compare({ ui, state }: Props) {
         <button
           id="after"
           aria-pressed={after}
+          aria-describedby={hole ? 'hole-warning' : undefined}
           onClick={() => ui.compare(true)}
         >
           Repaired
         </button>
       </div>
+      {hole && (
+        <>
+          <HoleWarning filled />
+          <button id="focus-hole" onClick={() => ui.focusHole()}>
+            <Icon name="target" />
+            {after ? 'Focus added face' : 'Focus opening'}
+          </button>
+        </>
+      )}
       <div className="compare">
         {rows.map(({ label, before, after }) => (
           <div key={label} className="row">
@@ -124,8 +144,8 @@ function sentence(text: string) {
   return /[.!?]$/.test(text) ? start : start + '.'
 }
 
-function RepairGuidance({ ui, state }: Props) {
-  const { operation, explanation, action, locations } = state.refusal!
+function RepairGuidance({ ui, state, offerFill }: Props & { offerFill: boolean }) {
+  const { operation, cause, explanation, action, locations } = state.refusal!
   const selected = state.scene!.selection.guidance
   const index = selected?.index ?? 0
   const location = locations[index]
@@ -165,7 +185,9 @@ function RepairGuidance({ ui, state }: Props) {
         <b>{repairStages[operation] ?? operation}</b>
         <p>{sentence(explanation)}</p>
         <p>
-          {sentence(action)}
+          {offerFill && cause === 'open_boundary'
+            ? 'If this opening is unintended, choose Preview fill to see whether one face can close it.'
+            : sentence(action)}
         </p>
       </div>
       {location && (
@@ -569,7 +591,7 @@ export function Panel({ ui, state }: Props) {
   useEffect(() => {
     if (pane.current) pane.current.scrollTop = 0
     if (!!previous.current !== !!preview) {
-      const target = preview ? 'after' : 'repair'
+      const target = preview ? 'after' : previous.current?.hole ? 'preview-hole' : 'repair'
       const button = document.getElementById(target) ?? document.getElementById('repair')
       button?.focus({ preventScroll: true })
     }
@@ -581,6 +603,8 @@ export function Panel({ ui, state }: Props) {
     selection: { kind, area },
   } = scene
   const busy = !!job || saving
+  const offerFill =
+    !preview && (kind === 'open' || refusal?.cause === 'open_boundary') && holeVertices(model) !== null
   return (
     <aside aria-label="Inspector">
       <div id="pane" ref={pane}>
@@ -589,7 +613,7 @@ export function Panel({ ui, state }: Props) {
         ) : (
           <>
             <h1>Problems</h1>
-            {refusal && <RepairGuidance ui={ui} state={state} />}
+            {refusal && <RepairGuidance ui={ui} state={state} offerFill={offerFill} />}
             {passed(model) && (
               <div className="passed">
                 <Passed />
@@ -648,6 +672,7 @@ export function Panel({ ui, state }: Props) {
             <button
               id="save"
               className="primary"
+              aria-describedby={preview.hole ? 'hole-warning' : undefined}
               disabled={busy}
               onClick={() => ui.save()}
             >
@@ -668,10 +693,32 @@ export function Panel({ ui, state }: Props) {
                 <option value="ascii">ASCII STL</option>
               </select>
             </label>
-            <button id="repair" className="primary" disabled={busy} onClick={() => ui.preview(format)}>
-              <Icon name="tool" />
-              Preview repair
-            </button>
+            <div className="row preview-actions">
+              <button
+                id="repair"
+                className="primary"
+                aria-disabled={busy}
+                onClick={() => {
+                  if (!busy) ui.preview(format)
+                }}
+              >
+                <Icon name="tool" />
+                Preview repair
+              </button>
+              {offerFill && (
+                <button
+                  id="preview-hole"
+                  aria-describedby="hole-warning"
+                  aria-disabled={busy}
+                  onClick={() => {
+                    if (!busy) ui.previewHole(format)
+                  }}
+                >
+                  Preview fill
+                </button>
+              )}
+            </div>
+            {offerFill && <HoleWarning />}
             <p>Original file stays unchanged.</p>
           </>
         )}
